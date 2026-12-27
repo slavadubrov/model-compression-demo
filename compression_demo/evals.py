@@ -367,19 +367,18 @@ def calculate_perplexity(
         max_length=max_tokens,
     )
     input_ids = encodings.input_ids.to(model.device)
+    tokens = input_ids.size(1)
+    if tokens < 2:
+        raise ValueError("Perplexity needs at least two tokens")
     nlls = []
-    prev_end = 0
-    for begin_loc in range(0, input_ids.size(1), stride):
-        end_loc = min(begin_loc + stride, input_ids.size(1))
-        trg_len = end_loc - prev_end
-        input_slice = input_ids[:, begin_loc:end_loc]
-        target_slice = input_slice.clone()
-        target_slice[:, :-trg_len] = -100
+    for start in range(1, tokens, stride):
+        end = min(start + stride, tokens)
+        # Causal models shift labels by one. Keep the token before each target window.
+        window = input_ids[:, start - 1 : end]
         with torch.no_grad():
-            loss = model(input_slice, labels=target_slice).loss
-        nlls.append(loss * trg_len)
-        prev_end = end_loc
-    return math.exp(torch.stack(nlls).sum() / prev_end)
+            loss = model(window, labels=window).loss
+        nlls.append(loss * (end - start))
+    return math.exp(torch.stack(nlls).sum() / (tokens - 1))
 
 
 def compare_perplexity(

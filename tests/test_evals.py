@@ -1,15 +1,40 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from compression_demo.evals import (
     DEFAULT_PROMPTS,
     build_lm_eval_command,
     build_quality_eval_plan,
+    calculate_perplexity,
     format_quality_eval_plan,
     summarize_quality_results,
     validate_quality_runtime_args,
 )
+
+
+@pytest.mark.parametrize("size", [5, 6])
+def test_perplexity_counts_every_target_once(size):
+    torch = pytest.importorskip("torch")
+    seen = []
+
+    class Model:
+        device = "cpu"
+
+        def __call__(self, inputs, labels):
+            assert torch.equal(inputs, labels)
+            targets = labels[0, 1:]
+            seen.extend(targets.tolist())
+            return SimpleNamespace(loss=targets.float().mean())
+
+    def tokenizer(text, **kwargs):
+        return SimpleNamespace(input_ids=torch.arange(size).unsqueeze(0))
+
+    score = calculate_perplexity(Model(), tokenizer, ["text"], max_tokens=size, stride=4)
+    assert seen == list(range(1, size))
+    assert score == pytest.approx(torch.exp(torch.tensor(size / 2)).item())
 
 
 def test_quality_plan_covers_article_eval_checks() -> None:

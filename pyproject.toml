@@ -15,7 +15,7 @@ compression-demo = "compression_demo.cli:main"
 model-compression-demo = "compression_demo.cli:main"
 
 [dependency-groups]
-dev = [
+dev = ["pyrefly", "skylos",
     "pytest>=8.0.0",
     "ruff>=0.12.0",
 ]
@@ -90,3 +90,6 @@ compression = [
 serving = [
     "vllm==0.23.0",
 ]
+
+[tool.uv]
+exclude-newer = "7 days"

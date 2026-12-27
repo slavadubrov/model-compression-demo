@@ -1,5 +1,14 @@
 # LLM Serving Compression Demo and Selection Guide
 
+![Choose a smaller model for inference. Model settings, estimate, benchmark plan.](docs/workflow.svg)
+
+With [uv](https://docs.astral.sh/uv/) and Make, run these commands from the repository root. Python 3.14 is the default.
+
+```sh
+make setup
+uv run --locked python demo.py list-algorithms
+```
+
 ![Compression Demo](docs/compression-demo.png)
 
 This repository accompanies the article

@@ -204,3 +204,16 @@ run: venv
 
 run_%: venv
 	uv run python demo.py $(subst _,-,$*) $(ARGS)
+
+.PHONY: setup types scan check
+
+setup:
+	uv sync --locked
+
+types:
+	uv run --locked pyrefly check
+
+scan:
+	SKYLOS_NO_TELEMETRY=1 uv run --locked skylos . -a --gate --no-upload --no-clipboard --format concise
+
+check: types scan
