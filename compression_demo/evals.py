@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .revisions import revision_for
+
 DEFAULT_PROMPTS = (
     "Machine learning is a branch of",
     "Explain model quantization to an infrastructure engineer in two sentences.",
@@ -268,11 +270,13 @@ def _load_causal_lm(model_path: str):
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_path)
+    revision = revision_for(model_path)
+    tokenizer = AutoTokenizer.from_pretrained(model_path, revision=revision)
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
+        revision=revision,
         device_map="auto",
-        torch_dtype=torch.bfloat16,
+        dtype=torch.bfloat16,
     )
     model.eval()
     return model, tokenizer
@@ -396,7 +400,9 @@ def compare_perplexity(
     _require_modules("datasets")
     from datasets import load_dataset
 
-    data = load_dataset(dataset, dataset_config_name, split=dataset_split)
+    data = load_dataset(
+        dataset, dataset_config_name, split=dataset_split, revision=revision_for(dataset)
+    )
     texts = list(data["text"])
     base, base_tokenizer = _load_causal_lm(base_model)
     base_ppl = calculate_perplexity(
@@ -431,7 +437,7 @@ def build_long_context_prompt(target_tokens: int, tokenizer_name: str) -> str:
     _require_modules("transformers")
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_name, revision=revision_for(tokenizer_name))
     anchor = "ANCHOR_FACT: compressed models must preserve long-context retrieval."
     filler = "The deployment report discusses memory, quantization, latency, and validation. "
     prompt = anchor + "\n\n"
@@ -496,6 +502,8 @@ def run_lm_eval_pair(
     results = {}
     for label, model in (("base", base_model), ("compressed", compressed_model)):
         command = build_lm_eval_command(model=model, task=task, limit=limit)
+        if revision := revision_for(model):
+            command[command.index("--model_args") + 1] += f",revision={revision}"
         completed = subprocess.run(command, check=False, capture_output=True, text=True)
         results[label] = {
             "command": command,

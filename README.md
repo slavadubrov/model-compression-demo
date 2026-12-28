@@ -4,10 +4,26 @@
 
 With [uv](https://docs.astral.sh/uv/) and Make, run these commands from the repository root. Python 3.14 is the default.
 
+The optional quality and compression groups use a temporary [Pillow source pin](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08)
+for GHSA-rr9w-vmjp-9cg9. Install Git, a C compiler and the libjpeg and zlib
+development headers before syncing. Remove the pin once a patched release ships.
+
 ```sh
 make setup
 uv run --locked python demo.py list-algorithms
 ```
+
+The default test suite uses Python 3.14. `make types` checks the optional ML
+imports in an isolated Python 3.12 environment with the compression group.
+This installs PyTorch and related packages. It does not fetch model weights.
+The compression group now targets llmcompressor 0.16.0 and Transformers 5.27.1.
+The saved reports describe earlier runs.
+
+The runner pins Qwen3-8B, Qwen3-0.6B and WikiText in
+`compression_demo/revisions.py`. For another repository, set
+`COMPRESSION_DEMO_REVISIONS` to a JSON object mapping each repository name
+to its full 40-character commit SHA. Existing local paths need no revision.
+Use trusted local files and only enable remote code after reviewing the pinned source.
 
 ![Compression Demo](docs/compression-demo.png)
 

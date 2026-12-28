@@ -259,3 +259,40 @@ def test_vllm_model_memory_parser_reads_current_log_formats() -> None:
         == 4.56
     )
     assert _parse_vllm_model_memory_from_lines(["no memory line"]) is None
+
+
+def test_cleanup_stops_only_private_server_group(monkeypatch):
+    import signal
+    import subprocess
+    from unittest.mock import Mock, call
+
+    from compression_demo import gpu_benchmarks as bench
+
+    proc = Mock(pid=456)
+    proc.wait.side_effect = [subprocess.TimeoutExpired("vllm", 10), 0]
+    signals = Mock()
+    monkeypatch.setattr(bench, "os", Mock(name="posix", killpg=signals))
+    bench.os.name = "posix"
+    bench._stop_server(proc)
+    assert signals.call_args_list == [call(456, signal.SIGTERM), call(456, signal.SIGKILL)]
+    assert proc.wait.call_args_list == [call(timeout=10), call(timeout=5)]
+
+
+def test_report_escapes_all_user_text(tmp_path):
+    text = "<b>source & label</b>"
+    row = {
+        "model": text,
+        "variant": text,
+        "kernel": text,
+        "status": "ok",
+        "generated_tokens_per_second": 8,
+        "error": text,
+    }
+    output = tmp_path / "report.html"
+    write_gpu_benchmark_report(
+        {"config": {"models": [text]}, "runs": [row], "summary": {"fastest": row}},
+        str(output),
+    )
+    report = output.read_text()
+    assert text not in report
+    assert "&lt;b&gt;source &amp; label&lt;/b&gt;" in report
