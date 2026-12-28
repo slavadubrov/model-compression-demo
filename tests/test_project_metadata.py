@@ -23,20 +23,22 @@ def test_uv_project_has_pytest_and_ruff_dev_dependencies_without_heavy_extras() 
 
     quality = data["dependency-groups"]["quality"]
     assert "accelerate" in quality
-    assert "compressed-tensors==0.10.2" in quality
-    assert "datasets" in quality
+    assert "compressed-tensors==0.21.0" in quality
+    assert "datasets>=5.0.1" in quality
     assert "lm_eval" in quality
     assert "torch" in quality
-    assert "transformers==4.52.4" in quality
+    assert "transformers==5.27.1" in quality
 
 
 def test_runtime_stacks_are_documented_but_not_project_extras() -> None:
     data = load_pyproject()
 
     stacks = data["tool"]["model-compression-demo"]["runtime-stacks"]
+    for group in ("quality", "compression"):
+        assert stacks[group] == data["dependency-groups"][group]
     assert "lm_eval" in stacks["quality"]
-    assert "compressed-tensors==0.10.2" in stacks["quality"]
-    assert "llmcompressor==0.6.0.1" in stacks["compression"]
+    assert "compressed-tensors==0.21.0" in stacks["quality"]
+    assert "llmcompressor==0.16.0" in stacks["compression"]
     assert "vllm==0.23.0" in stacks["serving"]
 
 

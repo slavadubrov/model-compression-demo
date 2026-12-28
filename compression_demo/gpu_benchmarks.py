@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -28,6 +29,8 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from .revisions import revision_for
 
 BYTES_PER_GIB = 1024**3
 
@@ -408,29 +411,6 @@ def _prepare_vllm_wsl_runtime() -> None:
             os.environ["CC"] = compiler
 
 
-def _allow_vllm_uva_when_probe_succeeds() -> None:
-    if not _running_in_wsl():
-        return
-
-    try:
-        import torch
-        import vllm.utils.platform_utils as platform_utils
-        from vllm.utils.torch_utils import get_accelerator_view_from_cpu_tensor
-
-        probe = torch.zeros(1, dtype=torch.int32, device="cpu", pin_memory=True)
-        get_accelerator_view_from_cpu_tensor(probe)
-        platform_utils.is_uva_available.cache_clear()
-        platform_utils.is_uva_available = lambda: True
-
-        try:
-            import vllm.v1.worker.gpu.buffer_utils as buffer_utils
-        except ImportError:
-            return
-        buffer_utils.is_uva_available = lambda: True
-    except Exception:
-        return
-
-
 def _attention_implementation(kernel: str) -> str:
     if kernel == "eager":
         return "eager"
@@ -511,103 +491,28 @@ def _clear_cuda() -> None:
         torch.cuda.reset_peak_memory_stats()
 
 
-def _kill_orphan_procs() -> None:
-    """Kill leftover multiprocessing children / resource-trackers holding GPU memory.
-
-    Uses ``fuser`` to find processes touching ``/dev/nvidia*`` that are not ours,
-    then SIGKILLs them.  Falls back to scanning ``/proc`` if fuser is unavailable.
-    """
-    import signal
-
-    me = os.getpid()
-    killed: set[int] = set()
-
+def _stop_server(proc: subprocess.Popen) -> None:
+    """Stop only the server and workers started in its private session."""
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            proc.wait(timeout=5)
+            return
+    else:
+        proc.terminate()
     try:
-        completed = subprocess.run(
-            ["fuser", "-v", "/dev/nvidia*"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        for token in completed.stdout.split():
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
             try:
-                pid = int(token)
-                if pid != me and pid != 1 and pid not in killed:
-                    os.kill(pid, signal.SIGKILL)
-                    killed.add(pid)
-            except (ValueError, OSError):
-                continue
-    except (OSError, FileNotFoundError, subprocess.TimeoutExpired):
-        pass
-
-    # Fallback: scan /proc for known vLLM resource-tracker / leftover workers.
-    if not killed:
-        try:
-            children = list(Path("/proc").glob("[0-9]*"))
-        except OSError:
-            children = []
-        for child_dir in children:
-            try:
-                pid = int(child_dir.name)
-                if pid == me or pid == 1 or pid in killed:
-                    continue
-                cmdline = (child_dir / "cmdline").read_text(errors="replace")
-                if (
-                    "multiprocessing.resource_tracker" in cmdline
-                    or "vllm.entrypoints" in cmdline
-                    or "vllm/v1/engine" in cmdline
-                ):
-                    os.kill(pid, signal.SIGKILL)
-                    killed.add(pid)
-            except (OSError, ValueError):
-                continue
-
-    if killed:
-        time.sleep(1)  # give the OS a moment to reclaim GPU memory
-
-
-def _force_cuda_cleanup() -> None:
-    """Aggressive GPU cleanup, including orphan multiprocessing children.
-
-    When vLLM's ``LLM()`` constructor fails partway through (e.g. OOM during
-    cache-block allocation), background worker processes may keep GPU memory
-    alive and poison subsequent benchmark runs.  This helper kills any
-    leftover children and forces CUDA memory release.
-    """
-
-    gc.collect()
-    if importlib.util.find_spec("torch") is not None:
-        import torch
-
-        if torch.cuda.is_available():
-            try:
-                torch.cuda.synchronize()
-            except Exception:
-                pass
-            torch.cuda.empty_cache()
-            torch.cuda.reset_peak_memory_stats()
-            try:
-                torch.cuda.ipc_collect()
-            except Exception:
-                pass
-        try:
-            if torch.distributed.is_available() and torch.distributed.is_initialized():
-                torch.distributed.destroy_process_group()
-        except Exception:
-            pass
-
-    import multiprocessing
-
-    for child in multiprocessing.active_children():
-        try:
-            child.terminate()
-        except Exception:
-            pass
-    for child in multiprocessing.active_children():
-        try:
-            child.join(timeout=5)
-        except Exception:
-            pass
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                proc.wait(timeout=5)
+                return
+        else:
+            proc.kill()
+        proc.wait(timeout=5)
 
 
 def _model_input_device(model: Any):
@@ -626,7 +531,10 @@ def _load_model_and_tokenizer(
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote_code)
+    revision = revision_for(model_name)
+    tokenizer = AutoTokenizer.from_pretrained(
+        model_name, revision=revision, trust_remote_code=trust_remote_code
+    )
     tokenizer.padding_side = "left"
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
@@ -638,7 +546,9 @@ def _load_model_and_tokenizer(
 
     if variant in {"bf16", "fp16"}:
         dtype = torch.bfloat16 if variant == "bf16" else torch.float16
-        model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=dtype, **kwargs)
+        model = AutoModelForCausalLM.from_pretrained(
+            model_name, revision=revision, dtype=dtype, **kwargs
+        )
         model.to("cuda")
         model.eval()
         return model, tokenizer
@@ -662,6 +572,7 @@ def _load_model_and_tokenizer(
 
         model = AutoModelForCausalLM.from_pretrained(
             model_name,
+            revision=revision,
             device_map={"": 0},
             quantization_config=quantization_config,
             **kwargs,
@@ -693,12 +604,11 @@ def _run_vllm_benchmark(
 ) -> GPUBenchmarkRun:
     """Benchmark a variant by launching ``vllm serve`` as a subprocess.
 
-    Running vLLM in a subprocess guarantees the OS reclaims every byte of GPU
-    memory when the server exits — no cross-run contamination.
+    Run the server in its own session so cleanup cannot target unrelated jobs.
     """
 
     _prepare_vllm_wsl_runtime()
-    _force_cuda_cleanup()
+    _clear_cuda()
 
     import torch
 
@@ -728,6 +638,8 @@ def _run_vllm_benchmark(
         "--port",
         str(port),
     ]
+    if revision := revision_for(model_name):
+        cmd.extend(["--revision", revision])
     if trust_remote_code:
         cmd.append("--trust-remote-code")
     if vllm_enforce_eager:
@@ -756,24 +668,8 @@ def _run_vllm_benchmark(
         stdout=log_file,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
+        start_new_session=True,
     )
-
-    def _kill_server() -> None:
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            try:
-                proc.kill()
-                proc.wait(timeout=5)
-            except Exception:
-                pass
-        # Aggressively kill any remaining child processes (e.g. multiprocessing
-        # resource tracker or orphan EngineCore workers) that may hold GPU memory.
-        _kill_orphan_procs()
 
     base_url = f"http://127.0.0.1:{port}"
     health_url = f"{base_url}/health"
@@ -785,7 +681,6 @@ def _run_vllm_benchmark(
             # Check if the subprocess crashed
             poll_code = proc.poll()
             if poll_code is not None:
-                _kill_server()
                 log_file.flush()
                 log_tail = _file_tail(log_path)
                 raise RuntimeError(
@@ -793,15 +688,14 @@ def _run_vllm_benchmark(
                     f"Recent vLLM log:\n{log_tail}"
                 )
             try:
-                urllib.request.urlopen(health_url, timeout=5)
-                break
-            except Exception:
+                with urllib.request.urlopen(health_url, timeout=5):
+                    break
+            except OSError:
                 time.sleep(2)
                 waited += 2
                 if waited % 30 == 0:
                     print(f"  Waiting for vLLM server ... ({waited}s elapsed)", flush=True)
         else:
-            _kill_server()
             raise RuntimeError(f"vLLM server did not become healthy within 120 min at {base_url}")
 
         load_seconds = time.perf_counter() - load_start
@@ -860,8 +754,10 @@ def _run_vllm_benchmark(
                 peak_used_gib = max(peak_used_gib or repeat_used_gib, repeat_used_gib)
 
     finally:
-        _kill_server()
-        log_file.close()
+        try:
+            _stop_server(proc)
+        finally:
+            log_file.close()
 
     peak_delta_gib = _positive_delta(peak_used_gib, baseline_used_gib)
     gpu_memory_delta_gib = _max_positive(load_delta_gib, peak_delta_gib)
@@ -872,7 +768,7 @@ def _run_vllm_benchmark(
     except OSError:
         pass
 
-    _force_cuda_cleanup()
+    _clear_cuda()
 
     mean_seconds = sum(durations) / len(durations)
     return GPUBenchmarkRun(
@@ -1046,7 +942,7 @@ def run_single_gpu_benchmark(
             response_preview=response_preview,
         )
     except Exception as exc:  # pragma: no cover - exercised by real GPU runs
-        _force_cuda_cleanup() if kernel == "vllm" else _clear_cuda()
+        _clear_cuda()
         return GPUBenchmarkRun(
             **{
                 **asdict(label),
@@ -1402,17 +1298,14 @@ def _report_conclusions(payload: dict[str, Any]) -> str:
     )
     kernels = ", ".join(str(kernel) for kernel in config.get("kernels", [])) or "selected kernels"
 
-    items = [
-        "This report is self-contained for "
-        f"{html.escape(models)} across {html.escape(variants)} on {html.escape(kernels)}."
-    ]
+    items = [f"This report is self-contained for {models} across {variants} on {kernels}."]
 
     fastest = summary.get("fastest") or {}
     if fastest:
         items.append(
             "Fastest completed run: "
-            f"{html.escape(_run_label(fastest))} at "
-            f"{html.escape(_fmt(fastest.get('generated_tokens_per_second'), suffix=' tok/s'))}."
+            f"{_run_label(fastest)} at "
+            f"{_fmt(fastest.get('generated_tokens_per_second'), suffix=' tok/s')}."
         )
     else:
         items.append("No completed run is available yet; inspect failed/skipped rows below.")
@@ -1422,7 +1315,7 @@ def _report_conclusions(payload: dict[str, Any]) -> str:
         row, speedup = fp8_speedup
         items.append(
             "Best FP8 throughput comparison: "
-            f"{html.escape(_run_label(row))} measured {speedup:.2f}x the BF16 "
+            f"{_run_label(row)} measured {speedup:.2f}x the BF16 "
             "throughput for the same model and kernel."
         )
     elif any(str(row.get("variant", "")).startswith("fp8") for row in rows):
@@ -1436,7 +1329,7 @@ def _report_conclusions(payload: dict[str, Any]) -> str:
         row, speedup = fp8_slowdowns[0]
         items.append(
             "Slowest FP8 throughput comparison: "
-            f"{html.escape(_run_label(row))} measured {speedup:.2f}x the BF16 "
+            f"{_run_label(row)} measured {speedup:.2f}x the BF16 "
             "throughput for the same model and kernel. This can happen on small models or "
             "short generations when FP8 quantization/KV conversion overhead is larger than "
             "the memory-bandwidth savings."
@@ -1477,7 +1370,7 @@ def _report_conclusions(payload: dict[str, Any]) -> str:
 
     return (
         '<section><h2>Conclusions</h2><ul class="conclusions">'
-        + "".join(f"<li>{item}</li>" for item in items)
+        + "".join(f"<li>{html.escape(item)}</li>" for item in items)
         + "</ul></section>"
     )
 

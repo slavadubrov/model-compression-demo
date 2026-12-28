@@ -8,6 +8,7 @@ import shlex
 from textwrap import dedent
 
 from .catalog import ALGORITHMS
+from .revisions import REVISIONS, revision_for
 
 EXECUTABLE_QUANTIZATION_ALGORITHMS = ("gptq-w4a16", "rtn-w8a16", "fp8-dynamic")
 
@@ -121,7 +122,8 @@ def recipe_snippet(algorithm_key: str) -> str:
         raise ValueError(f"Unknown algorithm: {algorithm_key}")
 
     snippets = {
-        "gptq-w4a16": """
+        "gptq-w4a16": f"""
+            from datasets import load_dataset
             from llmcompressor import oneshot
             from llmcompressor.modifiers.quantization import GPTQModifier
 
@@ -133,15 +135,18 @@ def recipe_snippet(algorithm_key: str) -> str:
 
             oneshot(
                 model="Qwen/Qwen3-8B",
-                dataset="wikitext",
-                dataset_config_name="wikitext-2-raw-v1",
+                model_revision="{REVISIONS["Qwen/Qwen3-8B"]}",
+                dataset=load_dataset(
+                    "wikitext", "wikitext-2-raw-v1", split="train",
+                    revision="{REVISIONS["wikitext"]}",
+                ),
                 recipe=recipe,
                 output_dir="outputs/Qwen3-8B-W4A16",
                 max_seq_length=4096,
                 num_calibration_samples=256,
             )
         """,
-        "rtn-w8a16": """
+        "rtn-w8a16": f"""
             from llmcompressor import oneshot
             from llmcompressor.modifiers.quantization import QuantizationModifier
 
@@ -153,18 +158,22 @@ def recipe_snippet(algorithm_key: str) -> str:
 
             oneshot(
                 model="Qwen/Qwen3-8B",
+                model_revision="{REVISIONS["Qwen/Qwen3-8B"]}",
                 recipe=recipe,
                 output_dir="outputs/Qwen3-8B-W8A16",
             )
         """,
-        "fp8-dynamic": """
+        "fp8-dynamic": f"""
             from llmcompressor import oneshot
             from llmcompressor.modifiers.quantization import QuantizationModifier
             from transformers import AutoModelForCausalLM, AutoTokenizer
 
             model_id = "Qwen/Qwen3-8B"
-            model = AutoModelForCausalLM.from_pretrained(model_id, device_map="auto")
-            tokenizer = AutoTokenizer.from_pretrained(model_id)
+            revision = "{REVISIONS["Qwen/Qwen3-8B"]}"
+            model = AutoModelForCausalLM.from_pretrained(
+                model_id, device_map="auto", revision=revision
+            )
+            tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
 
             recipe = QuantizationModifier(
                 targets="Linear",
@@ -290,7 +299,10 @@ def run_llmcompressor_quantization(
             "output_dir": output_dir,
             "max_seq_length": max_seq_length,
             "num_calibration_samples": num_calibration_samples,
+            "text_column": text_column,
         }
+        if revision := revision_for(model):
+            oneshot_kwargs["model_revision"] = revision
         from datasets import Dataset
 
         if calibration_file:
@@ -302,6 +314,7 @@ def run_llmcompressor_quantization(
                 dataset,
                 dataset_config_name,
                 split=f"train[:{num_calibration_samples}]",
+                revision=revision_for(dataset),
             )
             records = []
             for row in raw_records:
@@ -322,7 +335,8 @@ def run_llmcompressor_quantization(
         from llmcompressor.modifiers.quantization import QuantizationModifier
 
         recipe = QuantizationModifier(scheme="W8A16", targets="Linear", ignore=["lm_head"])
-        oneshot(model=model, recipe=recipe, output_dir=output_dir)
+        options = {"model_revision": revision} if (revision := revision_for(model)) else {}
+        oneshot(model=model, recipe=recipe, output_dir=output_dir, **options)
         return
 
     if algorithm_key == "fp8-dynamic":
@@ -330,8 +344,9 @@ def run_llmcompressor_quantization(
         from llmcompressor.modifiers.quantization import QuantizationModifier
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        hf_model = AutoModelForCausalLM.from_pretrained(model, device_map="auto")
-        tokenizer = AutoTokenizer.from_pretrained(model)
+        revision = revision_for(model)
+        hf_model = AutoModelForCausalLM.from_pretrained(model, revision=revision, device_map="auto")
+        tokenizer = AutoTokenizer.from_pretrained(model, revision=revision)
         recipe = QuantizationModifier(targets="Linear", scheme="FP8_DYNAMIC", ignore=["lm_head"])
         oneshot(model=hf_model, recipe=recipe)
         hf_model.save_pretrained(output_dir, save_compressed=True)

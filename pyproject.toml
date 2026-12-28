@@ -15,33 +15,35 @@ compression-demo = "compression_demo.cli:main"
 model-compression-demo = "compression_demo.cli:main"
 
 [dependency-groups]
-dev = [
+dev = ["pyrefly", "skylos",
     "pytest>=8.0.0",
     "ruff>=0.12.0",
 ]
 quality = [
+    "pillow",
     "accelerate",
-    "compressed-tensors==0.10.2",
-    "datasets",
+    "compressed-tensors==0.21.0",
+    "datasets>=5.0.1",
     "lm_eval",
-    "numpy<2",
-    "pyarrow<21",
+    "numpy>=2",
+    "pyarrow>=24",
     "torch",
-    "transformers==4.52.4",
+    "transformers==5.27.1",
 ]
 compression = [
+    "pillow",
     "accelerate",
     "bitsandbytes",
-    "compressed-tensors==0.10.2",
-    "datasets",
-    "fsspec==2023.6.0",
-    "llmcompressor==0.6.0.1",
+    "compressed-tensors==0.21.0",
+    "datasets>=5.0.1",
+    "fsspec>=2026.6.0",
+    "llmcompressor==0.16.0",
     "lm_eval",
-    "numpy<2",
+    "numpy>=2",
     "peft",
-    "pyarrow<21",
+    "pyarrow>=24",
     "torch",
-    "transformers==4.52.4",
+    "transformers==5.27.1",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -64,29 +66,38 @@ testpaths = ["tests"]
 
 [tool.model-compression-demo.runtime-stacks]
 quality = [
+    "pillow",
     "accelerate",
-    "compressed-tensors==0.10.2",
-    "datasets",
+    "compressed-tensors==0.21.0",
+    "datasets>=5.0.1",
     "lm_eval",
-    "numpy<2",
-    "pyarrow<21",
+    "numpy>=2",
+    "pyarrow>=24",
     "torch",
-    "transformers==4.52.4",
+    "transformers==5.27.1",
 ]
 compression = [
+    "pillow",
     "accelerate",
     "bitsandbytes",
-    "compressed-tensors==0.10.2",
-    "datasets",
-    "fsspec==2023.6.0",
-    "llmcompressor==0.6.0.1",
+    "compressed-tensors==0.21.0",
+    "datasets>=5.0.1",
+    "fsspec>=2026.6.0",
+    "llmcompressor==0.16.0",
     "lm_eval",
-    "numpy<2",
+    "numpy>=2",
     "peft",
-    "pyarrow<21",
+    "pyarrow>=24",
     "torch",
-    "transformers==4.52.4",
+    "transformers==5.27.1",
 ]
 serving = [
     "vllm==0.23.0",
 ]
+
+[tool.uv]
+exclude-newer = "7 days"
+
+[tool.uv.sources]
+# Upstream fix for GHSA-rr9w-vmjp-9cg9 until a patched wheel is available.
+pillow = { git = "https://github.com/python-pillow/Pillow.git", rev = "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08" }

@@ -111,7 +111,7 @@ def _module_status(name: str) -> str:
     try:
         importlib.import_module(name)
     except Exception as exc:  # pragma: no cover - depends on optional local stacks
-        return f"import-error: {type(exc).__name__}: {exc}"
+        return f"import-error: {type(exc).__name__}"
     return "importable"
 
 
