@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="660" viewBox="0 0 840 660" role="img" preserveAspectRatio="xMidYMid meet" data-visual-system="byte-diagram-v2" data-theme="dark" aria-labelledby="one-card-four-settings-title one-card-four-settings-desc" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
+<title id="one-card-four-settings-title">An 8-bit cache doubles the room for requests, but it was the slowest setting</title><desc id="one-card-four-settings-desc">Qwen3-8B on a 24 GB card in four settings. With 16-bit weights 7 requests of 4,096 tokens fit at the same time, at 84.6 tokens per second. With 8-bit weights 19 fit, at 122.2 tokens per second. With 8-bit weights and an 8-bit cache 39 fit, at 49.4 tokens per second. With 4-bit weights 25 fit; the speed was not measured. Memory and counts are calculated, the speed was measured once on an RTX 4090.</desc>
+<style data-visual-system="byte-diagram-v2">* { animation: none !important; }</style>
+<defs><marker id="one-card-four-settings-arrow-flow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#EDF5F0"/></marker><marker id="one-card-four-settings-arrow-fail" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#FF6FB6"/></marker></defs>
+<rect width="840" height="660" rx="14" fill="#0C1210"/>
+<text x="32" y="48" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#EDF5F0">An 8-bit cache doubles the room for requests, but it was the slowest setting</text><text x="32" y="72" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#A8B8AF">Qwen3-8B on the same 24 GB card with four settings. One green cell is one request with 4,096 tokens.</text>
+<text x="62" y="520.5" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="end">0</text>
+<path d="M67 516h7" fill="none" stroke="#A8B8AF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="62" y="400.5" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="end">8</text>
+<path d="M67 396h7" fill="none" stroke="#A8B8AF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="62" y="280.5" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="end">16</text>
+<path d="M67 276h7" fill="none" stroke="#A8B8AF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="62" y="160.5" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="end">24</text>
+<path d="M67 156h7" fill="none" stroke="#A8B8AF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="140" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">GiB</text>
+<text x="163.5" y="117" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0" text-anchor="middle">16-bit weights</text>
+<text x="163.5" y="136" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">the original</text>
+<rect x="80" y="150" width="167" height="372" rx="10" fill="#141D19" stroke="#EDF5F0" stroke-width="1.5"/>
+<rect x="88" y="287.15999999999997" width="151" height="228.84" rx="2" fill="#1B2621" stroke="#EDF5F0" stroke-width="1.5"/>
+<text x="163.5" y="398.58" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#EDF5F0" text-anchor="middle">weights</text>
+<text x="163.5" y="417.58" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">15.26 GiB</text>
+<rect x="88" y="252.83999999999997" width="151" height="34.32" rx="2" fill="#0C1210" stroke="#A8B8AF" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="163.5" y="274.5" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">engine</text>
+<rect x="88" y="244.40249999999997" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="88" y="235.96499999999997" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="88" y="227.52749999999997" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="88" y="219.08999999999997" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="88" y="210.65249999999997" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="88" y="202.21499999999997" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="88" y="193.77749999999997" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="88" y="161.55749999999998" width="151" height="32.22" rx="2" fill="#0C1210" stroke="#A8B8AF" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="163.5" y="182.16749999999996" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">buffer</text>
+<text x="163.5" y="552" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="19" font-weight="600" fill="#EDF5F0" text-anchor="middle">7 requests</text>
+<text x="163.5" y="574" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#EDF5F0" text-anchor="middle">84.6 tokens/s</text>
+<text x="350.5" y="117" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0" text-anchor="middle">8-bit weights</text>
+<text x="350.5" y="136" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">FP8</text>
+<rect x="267" y="150" width="167" height="372" rx="10" fill="#141D19" stroke="#EDF5F0" stroke-width="1.5"/>
+<rect x="275" y="384.18" width="151" height="131.82" rx="2" fill="#1B2621" stroke="#EDF5F0" stroke-width="1.5"/>
+<text x="350.5" y="447.09000000000003" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#EDF5F0" text-anchor="middle">weights</text>
+<text x="350.5" y="466.09000000000003" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">8.79 GiB</text>
+<rect x="275" y="354.18" width="151" height="30" rx="2" fill="#0C1210" stroke="#A8B8AF" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="350.5" y="373.68" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">engine</text>
+<rect x="275" y="345.7425" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="337.305" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="328.8675" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="320.43" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="311.9925" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="303.555" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="295.1175" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="286.68" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="278.2425" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="269.805" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="261.3675" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="252.93" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="244.4925" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="236.055" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="227.6175" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="219.18" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="210.7425" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="202.305" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="193.8675" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="275" y="161.6475" width="151" height="32.22" rx="2" fill="#0C1210" stroke="#A8B8AF" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="350.5" y="182.2575" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">buffer</text>
+<text x="350.5" y="552" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="19" font-weight="600" fill="#EDF5F0" text-anchor="middle">19 requests</text>
+<text x="350.5" y="574" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#EDF5F0" text-anchor="middle">122.2 tokens/s</text>
+<text x="537.5" y="117" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0" text-anchor="middle">8-bit weights</text>
+<text x="537.5" y="136" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">and 8-bit cache</text>
+<rect x="454" y="150" width="167" height="372" rx="10" fill="#141D19" stroke="#EDF5F0" stroke-width="1.5"/>
+<rect x="462" y="384.18" width="151" height="131.82" rx="2" fill="#1B2621" stroke="#EDF5F0" stroke-width="1.5"/>
+<text x="537.5" y="447.09000000000003" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#EDF5F0" text-anchor="middle">weights</text>
+<text x="537.5" y="466.09000000000003" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">8.79 GiB</text>
+<rect x="462" y="354.18" width="151" height="30" rx="2" fill="#0C1210" stroke="#A8B8AF" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="537.5" y="373.68" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">engine</text>
+<rect x="462" y="345.7425" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="345.7425" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="337.305" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="337.305" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="328.8675" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="328.8675" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="320.43" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="320.43" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="311.9925" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="311.9925" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="303.555" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="303.555" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="295.1175" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="295.1175" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="286.68" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="286.68" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="278.2425" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="278.2425" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="269.805" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="269.805" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="261.3675" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="261.3675" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="252.93" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="252.93" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="244.4925" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="244.4925" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="236.055" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="236.055" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="227.6175" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="227.6175" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="219.18" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="219.18" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="210.7425" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="210.7425" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="202.305" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="202.305" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="193.8675" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="537.5" y="193.8675" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="185.43" width="75.5" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="462" y="152.79000000000002" width="151" height="32.64" rx="2" fill="#0C1210" stroke="#A8B8AF" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="537.5" y="173.61" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">buffer</text>
+<text x="537.5" y="552" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="19" font-weight="600" fill="#EDF5F0" text-anchor="middle">39 requests</text>
+<text x="537.5" y="574" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" fill="#FF6FB6" text-anchor="middle">49.4 tokens/s</text>
+<text x="724.5" y="117" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0" text-anchor="middle">4-bit weights</text>
+<text x="724.5" y="136" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">GPTQ W4A16</text>
+<rect x="641" y="150" width="167" height="372" rx="10" fill="#141D19" stroke="#EDF5F0" stroke-width="1.5"/>
+<rect x="649" y="432.705" width="151" height="83.295" rx="2" fill="#1B2621" stroke="#EDF5F0" stroke-width="1.5"/>
+<text x="724.5" y="471.35249999999996" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#EDF5F0" text-anchor="middle">weights</text>
+<text x="724.5" y="490.35249999999996" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">5.55 GiB</text>
+<rect x="649" y="402.705" width="151" height="30" rx="2" fill="#0C1210" stroke="#A8B8AF" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="724.5" y="422.205" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">engine</text>
+<rect x="649" y="394.2675" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="385.83" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="377.3925" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="368.955" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="360.5175" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="352.08" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="343.6425" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="335.205" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="326.7675" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="318.33" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="309.8925" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="301.455" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="293.0175" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="284.58" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="276.1425" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="267.705" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="259.2675" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="250.82999999999998" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="242.39249999999998" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="233.95499999999998" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="225.51749999999998" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="217.07999999999998" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="208.64249999999998" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="200.20499999999998" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="191.76749999999998" width="151" height="8.4375" rx="1" fill="#13251C" stroke="#71D6A8" stroke-width="1"/>
+<rect x="649" y="159.33749999999998" width="151" height="32.43" rx="2" fill="#0C1210" stroke="#A8B8AF" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="724.5" y="180.05249999999998" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">buffer</text>
+<text x="724.5" y="552" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="19" font-weight="600" fill="#EDF5F0" text-anchor="middle">25 requests</text>
+<text x="724.5" y="574" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#A8B8AF" text-anchor="middle">speed not measured</text>
+<path d="M32 590h776" fill="none" stroke="#2B3B33" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="614" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">Calculated with “estimate”: the memory and the number of requests. vLLM reported 15.27 and 8.80 GiB for the weights.</text><text x="32" y="634" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">Measured once, on 29 June 2026: the speed on an RTX 4090 with vLLM 0.23.0 and two short requests.</text>
+</svg>

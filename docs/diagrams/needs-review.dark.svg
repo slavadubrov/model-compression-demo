@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="664" viewBox="0 0 840 664" role="img" preserveAspectRatio="xMidYMid meet" data-visual-system="byte-diagram-v2" data-theme="dark" aria-labelledby="needs-review-title needs-review-desc" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">
+<title id="needs-review-title">The compressed model stayed within every limit, but the original failed a check</title><desc id="needs-review-desc">Four checks of Qwen3-0.6B with 8-bit weights against the original. Two of three answers are equal. Perplexity rose by 0.94 percent, the limit is 5 percent. In a text of 4,096 tokens the original did not find the hidden sentence and the compressed model did. On 50 HellaSwag questions the original had 26 correct and the compressed model 27. The verdict is needs_review, because a check that the original fails says nothing about the copy.</desc>
+<style data-visual-system="byte-diagram-v2">* { animation: none !important; }</style>
+<defs><marker id="needs-review-arrow-flow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#EDF5F0"/></marker><marker id="needs-review-arrow-fail" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#FF6FB6"/></marker></defs>
+<rect width="840" height="664" rx="14" fill="#0C1210"/>
+<text x="32" y="48" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#EDF5F0">The compressed model stayed within every limit, but the original failed a check</text><text x="32" y="72" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#A8B8AF">Qwen3-0.6B with 16-bit weights compared with its copy with 8-bit weights, 29 June 2026</text>
+<path d="M32 96h776" fill="none" stroke="#2B3B33" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="126" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0">Same answers</text>
+<text x="32" y="146" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">three prompts</text>
+<text x="640" y="126" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0">2 of 3 are equal</text>
+<text x="640" y="146" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">no limit: read them</text>
+<path d="M226 116H606" fill="none" stroke="#EDF5F0" stroke-width="3.5" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M226 123H606" fill="none" stroke="#EDF5F0" stroke-width="3.5" stroke-linecap="butt" stroke-linejoin="round"/>
+<text x="292.4227642276423" y="143" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">different after 86 characters</text>
+<path d="M226 152H292.4227642276423" fill="none" stroke="#EDF5F0" stroke-width="3.5" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M294.739837398374 152H585.1463414634146" fill="none" stroke="#A8B8AF" stroke-width="3.5" stroke-linecap="butt" stroke-linejoin="round" stroke-dasharray="10 4"/>
+<path d="M226 159H292.4227642276423" fill="none" stroke="#EDF5F0" stroke-width="3.5" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M294.739837398374 159H580.5121951219512" fill="none" stroke="#A8B8AF" stroke-width="3.5" stroke-linecap="butt" stroke-linejoin="round" stroke-dasharray="3 4"/>
+<path d="M226 176H518.7235772357724" fill="none" stroke="#EDF5F0" stroke-width="3.5" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M226 183H518.7235772357724" fill="none" stroke="#EDF5F0" stroke-width="3.5" stroke-linecap="butt" stroke-linejoin="round"/>
+<path d="M32 196h776" fill="none" stroke="#2B3B33" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="226" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0">Perplexity</text>
+<text x="32" y="246" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">on WikiText, lower is better</text>
+<text x="640" y="226" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0">within the limit</text>
+<text x="640" y="246" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">32.77 → 33.07</text>
+<path d="M226 246H606" fill="none" stroke="#EDF5F0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M226 242v8" fill="none" stroke="#EDF5F0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M289.3333333333333 242v8" fill="none" stroke="#EDF5F0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M352.6666666666667 242v8" fill="none" stroke="#EDF5F0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M416 242v8" fill="none" stroke="#EDF5F0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M479.33333333333337 242v8" fill="none" stroke="#EDF5F0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M542.6666666666667 242v8" fill="none" stroke="#EDF5F0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M606 242v8" fill="none" stroke="#EDF5F0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="226" y="268" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">0%</text>
+<path d="M542.6666666666667 226v28" fill="none" stroke="#EDF5F0" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="542.6666666666667" y="268" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="middle">limit +5%</text>
+<circle cx="285.5333333333333" cy="246" r="7" fill="#EDF5F0"/>
+<text x="285.5333333333333" y="231" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#EDF5F0" text-anchor="middle">+0.94%</text>
+<path d="M32 290h776" fill="none" stroke="#2B3B33" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="320" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0">Hidden sentence</text>
+<text x="32" y="340" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">at the start of a text</text>
+<text x="32" y="358" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">with 4,096 tokens</text>
+<text x="226" y="313" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">the sentence</text>
+<text x="606" y="313" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF" text-anchor="end">“Repeat it.”</text>
+<rect x="226" y="324" width="380" height="16" rx="3" fill="#1B2621" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="226" y="324" width="9" height="16" rx="2" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1.5"/>
+<rect x="597" y="324" width="9" height="16" rx="2" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1.5"/>
+<rect x="226" y="356" width="380" height="46" rx="10" fill="#2B1622" stroke="#FF6FB6" stroke-width="2"/>
+<text x="238" y="375" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#FF6FB6">original</text>
+<text x="238" y="393" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#EDF5F0">“The deployment report discusses memory, …”</text>
+<rect x="226" y="410" width="380" height="46" rx="10" fill="#141D19" stroke="#2B3B33" stroke-width="1.5"/>
+<text x="238" y="429" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#A8B8AF">8 bits</text>
+<text x="238" y="447" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#EDF5F0">“… must preserve long-context retrieval.”</text>
+<path d="M640 372l12 12M652 372l-12 12" fill="none" stroke="#FF6FB6" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="662" y="384" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#FF6FB6">not found</text>
+<path d="M640 433l4.8 6l8.4 -12" fill="none" stroke="#71D6A8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="662" y="438" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0">found</text>
+<path d="M32 476h776" fill="none" stroke="#2B3B33" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="32" y="506" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0">HellaSwag</text>
+<text x="32" y="526" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">50 questions</text>
+<text x="640" y="506" font-family="Space Grotesk, IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#EDF5F0">within the limit</text>
+<text x="640" y="526" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">it may lose 1 question</text>
+<rect x="226" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="233.6" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="241.2" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="248.8" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="256.4" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="264" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="271.6" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="279.2" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="286.8" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="294.4" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="302" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="309.6" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="317.2" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="324.8" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="332.4" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="340" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="347.6" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="355.2" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="362.79999999999995" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="370.4" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="378" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="385.6" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="393.2" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="400.79999999999995" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="408.4" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="416" y="496" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="423.6" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="431.2" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="438.79999999999995" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="446.4" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="454" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="461.6" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="469.2" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="476.79999999999995" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="484.4" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="492" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="499.59999999999997" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="507.2" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="514.8" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="522.4" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="530" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="537.5999999999999" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="545.2" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="552.8" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="560.4" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="568" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="575.5999999999999" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="583.2" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="590.8" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="598.4" y="496" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="226" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="233.6" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="241.2" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="248.8" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="256.4" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="264" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="271.6" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="279.2" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="286.8" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="294.4" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="302" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="309.6" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="317.2" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="324.8" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="332.4" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="340" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="347.6" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="355.2" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="362.79999999999995" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="370.4" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="378" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="385.6" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="393.2" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="400.79999999999995" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="408.4" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="416" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="423.6" y="522" width="6" height="14" rx="1" fill="#EDF5F0" stroke="#EDF5F0" stroke-width="1"/>
+<rect x="431.2" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="438.79999999999995" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="446.4" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="454" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="461.6" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="469.2" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="476.79999999999995" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="484.4" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="492" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="499.59999999999997" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="507.2" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="514.8" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="522.4" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="530" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="537.5999999999999" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="545.2" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="552.8" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="560.4" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="568" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="575.5999999999999" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="583.2" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="590.8" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<rect x="598.4" y="522" width="6" height="14" rx="1" fill="#141D19" stroke="#A8B8AF" stroke-width="1"/>
+<text x="226" y="555" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="400" fill="#A8B8AF">original 26 correct, 8 bits 27 (random error ±3.6 questions)</text>
+<rect x="32" y="578" width="776" height="58" rx="10" fill="#2B1622" stroke="#FF6FB6" stroke-width="2.5"/>
+<text x="52" y="612" font-family="IBM Plex Mono, ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="600" fill="#FF6FB6">needs_review</text>
+<text x="196" y="603" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#EDF5F0">The original did not find the sentence, so this check says nothing about the copy.</text><text x="196" y="623" font-family="IBM Plex Sans, ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="400" fill="#EDF5F0">A person must look at it.</text>
+</svg>
