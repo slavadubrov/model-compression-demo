@@ -1,19 +1,17 @@
-"""GPU benchmark runner and HTML report generation.
+"""Measure speed and memory of a model on this GPU.
 
-The public helpers in this module avoid heavyweight imports. The actual runner
-imports torch/transformers/bitsandbytes lazily so the default CLI and tests stay
-usable on machines without a CUDA stack.
+The large packages are imported only inside the functions that run a model, so the
+plan, the summary and the tests work without a GPU.
 """
 
 from __future__ import annotations
 
 import gc
-import html
 import importlib.metadata
-import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -24,12 +22,14 @@ import time
 import traceback
 import urllib.request
 from collections.abc import Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .gpu_report import write_gpu_benchmark_report
+from .packages import SetupError, installed, require
 from .revisions import revision_for
 
 BYTES_PER_GIB = 1024**3
@@ -92,10 +92,7 @@ class GPUBenchmarkRun:
 def parse_csv(value: str | Iterable[str]) -> tuple[str, ...]:
     """Parse a comma-separated CLI value into a normalized tuple."""
 
-    if isinstance(value, str):
-        items = value.split(",")
-    else:
-        items = value
+    items = value.split(",") if isinstance(value, str) else value
     parsed = tuple(item.strip() for item in items if item and item.strip())
     if not parsed:
         raise ValueError("Pass at least one value.")
@@ -245,7 +242,7 @@ def format_gpu_benchmark_plan(plan: dict[str, Any]) -> str:
 
 
 def _module_version(name: str) -> str | None:
-    if importlib.util.find_spec(name) is None:
+    if not installed(name):
         return None
     try:
         return importlib.metadata.version(name)
@@ -269,7 +266,6 @@ def collect_gpu_environment() -> dict[str, Any]:
                 "bitsandbytes",
                 "llmcompressor",
                 "vllm",
-                "gptqmodel",
                 "lm_eval",
             )
         },
@@ -291,7 +287,7 @@ def collect_gpu_environment() -> dict[str, Any]:
     except (OSError, subprocess.SubprocessError) as exc:
         env["nvidia_smi"] = {"error": str(exc)}
 
-    if importlib.util.find_spec("torch") is not None:
+    if installed("torch"):
         try:
             import torch
 
@@ -353,47 +349,10 @@ def _nvidia_smi_used_memory_gib(device_index: int | None = None) -> float | None
     return _parse_nvidia_smi_used_memory_gib(completed.stdout)
 
 
-def _positive_delta(current: float | None, baseline: float | None) -> float | None:
-    if current is None or baseline is None:
-        return None
-    delta = current - baseline
-    return delta if delta > 0 else None
-
-
-def _max_positive(*values: float | None) -> float | None:
-    positive = [value for value in values if value is not None and value > 0]
-    return max(positive) if positive else None
-
-
-def _parse_vllm_model_memory_gib(log_path: str) -> float | None:
-    """Parse 'Model loading took X GiB' from a vLLM engine log file."""
-
-    try:
-        with open(log_path) as fh:
-            return _parse_vllm_model_memory_from_lines(fh)
-    except OSError:
-        pass
-    return None
-
-
-def _parse_vllm_model_memory_from_lines(lines: Iterable[str]) -> float | None:
-    """Parse 'Model loading took X GiB' from lines of text."""
-    import re
-
-    for line in lines:
-        m = re.search(r"Model loading took\s+([\d.]+)\s+GiB(?:\s+memory)?", line)
-        if m:
-            return float(m.group(1))
-    return None
-
-
-def _file_tail(path: str, max_chars: int = 4000) -> str:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            content = fh.read()
-    except OSError:
-        return ""
-    return content[-max_chars:]
+def _parse_vllm_model_memory_gib(log: str) -> float | None:
+    """Read the size of the weights from vLLM's line `Model loading took X GiB`."""
+    match = re.search(r"Model loading took\s+([\d.]+)\s+GiB", log)
+    return float(match.group(1)) if match else None
 
 
 def _running_in_wsl() -> bool:
@@ -419,71 +378,32 @@ def _attention_implementation(kernel: str) -> str:
     return "sdpa"
 
 
-@contextmanager
-def _sdpa_kernel_context(kernel: str):
-    if kernel not in {"sdpa", "sdpa-flash", "sdpa-math"}:
-        yield
-        return
-
-    import torch
-
-    backends = torch.backends.cuda
-    getters = {
-        "flash": getattr(backends, "flash_sdp_enabled", None),
-        "mem_efficient": getattr(backends, "mem_efficient_sdp_enabled", None),
-        "math": getattr(backends, "math_sdp_enabled", None),
-    }
-    setters = {
-        "flash": getattr(backends, "enable_flash_sdp", None),
-        "mem_efficient": getattr(backends, "enable_mem_efficient_sdp", None),
-        "math": getattr(backends, "enable_math_sdp", None),
-    }
-    previous = {
-        name: getter()
-        for name, getter in getters.items()
-        if callable(getter) and callable(setters.get(name))
-    }
+def _attention_kernel(kernel: str):
+    """Return a context that forces one PyTorch attention kernel, or leaves the choice open."""
+    from torch.nn.attention import SDPBackend, sdpa_kernel
 
     if kernel == "sdpa-flash":
-        desired = {"flash": True, "mem_efficient": False, "math": False}
-    elif kernel == "sdpa-math":
-        desired = {"flash": False, "mem_efficient": False, "math": True}
+        return sdpa_kernel(SDPBackend.FLASH_ATTENTION)
+    if kernel == "sdpa-math":
+        return sdpa_kernel(SDPBackend.MATH)
+    return nullcontext()
+
+
+def _require_cuda(kernels: tuple[str, ...]) -> None:
+    """Stop before the first run if every run would fail."""
+    if "vllm" in kernels:
+        require("torch", "transformers", "vllm", install="make install-serving")
     else:
-        desired = {"flash": True, "mem_efficient": True, "math": True}
-
-    try:
-        for name, value in desired.items():
-            setter = setters.get(name)
-            if callable(setter):
-                setter(value)
-        yield
-    finally:
-        for name, value in previous.items():
-            setter = setters.get(name)
-            if callable(setter):
-                setter(value)
-
-
-def _require_cuda_stack() -> None:
-    missing = [
-        module for module in ("torch", "transformers") if importlib.util.find_spec(module) is None
-    ]
-    if missing:
-        raise RuntimeError(
-            "Missing GPU benchmark dependencies: "
-            f"{', '.join(missing)}. Install torch and transformers first."
-        )
+        require("torch", "transformers", install="make install-quality")
 
     import torch
 
     if not torch.cuda.is_available():
-        raise RuntimeError("torch.cuda.is_available() is false; CUDA is not visible.")
+        raise SetupError("PyTorch does not see an NVIDIA GPU, so nothing can be measured.")
 
 
 def _clear_cuda() -> None:
     gc.collect()
-    if importlib.util.find_spec("torch") is None:
-        return
     import torch
 
     if torch.cuda.is_available():
@@ -554,7 +474,7 @@ def _load_model_and_tokenizer(
         return model, tokenizer
 
     if variant.startswith("bnb-"):
-        if importlib.util.find_spec("bitsandbytes") is None:
+        if not installed("bitsandbytes"):
             raise RuntimeError("bitsandbytes is not installed.")
         from transformers import BitsAndBytesConfig
 
@@ -589,6 +509,99 @@ def _find_free_port() -> int:
         return sock.getsockname()[1]
 
 
+def _vllm_command(
+    *,
+    model_name: str,
+    variant: str,
+    port: int,
+    trust_remote_code: bool,
+    max_model_len: int,
+    gpu_memory_utilization: float,
+    enforce_eager: bool,
+) -> list[str]:
+    command = [sys.executable, "-m", "vllm.entrypoints.openai.api_server"]
+    command += ["--model", model_name]
+    command += ["--dtype", "float16" if variant == "fp16" else "bfloat16"]
+    command += ["--max-model-len", str(max_model_len)]
+    command += ["--gpu-memory-utilization", str(gpu_memory_utilization)]
+    command += ["--host", "127.0.0.1", "--port", str(port)]
+    if revision := revision_for(model_name):
+        command += ["--revision", revision]
+    if trust_remote_code:
+        command.append("--trust-remote-code")
+    if enforce_eager:
+        command.append("--enforce-eager")
+    if variant.startswith("fp8"):
+        # vLLM converts the original 16-bit weights while it loads them.
+        command.append("--quantization=fp8_per_block")
+    if variant == "fp8-dynamic-kv":
+        command.append("--kv-cache-dtype=fp8")
+    return command
+
+
+def _wait_for_vllm(process: subprocess.Popen, port: int, log_path: Path) -> None:
+    """Wait until the server answers. Loading can include a download, so wait up to two hours."""
+    started = time.monotonic()
+    next_message = 30
+    while (waited := time.monotonic() - started) < 7200:
+        if process.poll() is not None:
+            log = log_path.read_text(encoding="utf-8", errors="replace")
+            raise RuntimeError(
+                f"vLLM stopped with exit code {process.returncode}. The end of its log:\n"
+                f"{log[-4000:]}"
+            )
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5):
+                return
+        except OSError:
+            time.sleep(2)
+        if waited > next_message:
+            print(f"  Waiting for vLLM, {waited:.0f} s", flush=True)
+            next_message += 30
+    raise RuntimeError("vLLM did not answer within two hours")
+
+
+@contextmanager
+def _vllm_server(command: list[str], *, port: int, log_path: Path):
+    """Run vLLM while the block runs."""
+    with log_path.open("w", encoding="utf-8") as log_file:
+        # Its own session, so that the cleanup cannot stop other programs on the GPU.
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            _wait_for_vllm(process, port, log_path)
+            yield
+        finally:
+            _stop_server(process)
+
+
+def _ask_vllm(
+    *, port: int, model_name: str, prompts: tuple[str, ...], max_new_tokens: int
+) -> tuple[int, int, str]:
+    """Send all prompts in one request. Return the tokens in, the tokens out and the first text."""
+    payload = {
+        "model": model_name,
+        "prompt": list(prompts),
+        "max_tokens": max_new_tokens,
+        "temperature": 0.0,
+    }
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=300) as response:
+        body = json.loads(response.read())
+    usage = body["usage"]
+    return usage["prompt_tokens"], usage["completion_tokens"], body["choices"][0]["text"]
+
+
 def _run_vllm_benchmark(
     *,
     model_name: str,
@@ -602,174 +615,50 @@ def _run_vllm_benchmark(
     vllm_gpu_memory_utilization: float,
     vllm_enforce_eager: bool,
 ) -> GPUBenchmarkRun:
-    """Benchmark a variant by launching ``vllm serve`` as a subprocess.
-
-    Run the server in its own session so cleanup cannot target unrelated jobs.
-    """
-
+    """Start a vLLM server for one variant, measure it and stop it."""
     _prepare_vllm_wsl_runtime()
     _clear_cuda()
 
     import torch
 
-    device_index = torch.cuda.current_device() if torch.cuda.is_available() else None
-    baseline_used_gib = _nvidia_smi_used_memory_gib(device_index)
-
-    vllm_binary = shutil.which("vllm")
-    if vllm_binary is None:
-        raise RuntimeError("Could not find the vllm binary on PATH")
-
+    device = torch.cuda.current_device()
+    used_before = _nvidia_smi_used_memory_gib(device)
     port = _find_free_port()
-
-    cmd: list[str] = [
-        sys.executable,
-        "-m",
-        "vllm.entrypoints.openai.api_server",
-        "--model",
-        model_name,
-        "--dtype",
-        "float16" if variant == "fp16" else "bfloat16",
-        "--max-model-len",
-        str(vllm_max_model_len),
-        "--gpu-memory-utilization",
-        str(vllm_gpu_memory_utilization),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(port),
-    ]
-    if revision := revision_for(model_name):
-        cmd.extend(["--revision", revision])
-    if trust_remote_code:
-        cmd.append("--trust-remote-code")
-    if vllm_enforce_eager:
-        cmd.append("--enforce-eager")
-    if variant in {"fp8-dynamic", "fp8-dynamic-kv"}:
-        cmd.append("--quantization=fp8_per_block")
-    if variant == "fp8-dynamic-kv":
-        cmd.append("--kv-cache-dtype=fp8")
-
-    log_file = tempfile.NamedTemporaryFile(
-        "w+",
-        encoding="utf-8",
-        prefix="model-compression-vllm-",
-        suffix=".log",
-        delete=False,
+    command = _vllm_command(
+        model_name=model_name,
+        variant=variant,
+        port=port,
+        trust_remote_code=trust_remote_code,
+        max_model_len=vllm_max_model_len,
+        gpu_memory_utilization=vllm_gpu_memory_utilization,
+        enforce_eager=vllm_enforce_eager,
     )
-    log_path = log_file.name
-    load_start = time.perf_counter()
-    print(
-        f"  Starting vLLM server for {variant} on port {port} "
-        f"(enforce_eager={vllm_enforce_eager}) ...",
-        flush=True,
-    )
-    proc = subprocess.Popen(
-        cmd,
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-
-    base_url = f"http://127.0.0.1:{port}"
-    health_url = f"{base_url}/health"
-
-    try:
-        deadline = time.perf_counter() + 7200
-        waited = 0
-        while time.perf_counter() < deadline:
-            # Check if the subprocess crashed
-            poll_code = proc.poll()
-            if poll_code is not None:
-                log_file.flush()
-                log_tail = _file_tail(log_path)
-                raise RuntimeError(
-                    f"vLLM server exited with code {poll_code} before becoming healthy. "
-                    f"Recent vLLM log:\n{log_tail}"
+    print(f"  Starting vLLM for {model_name}, {variant}, on port {port}", flush=True)
+    used: list[float | None] = []
+    durations: list[float] = []
+    input_tokens = generated_tokens = 0
+    text = ""
+    with tempfile.TemporaryDirectory(prefix="model-compression-vllm-") as folder:
+        log_path = Path(folder) / "vllm.log"
+        started = time.perf_counter()
+        with _vllm_server(command, port=port, log_path=log_path):
+            load_seconds = time.perf_counter() - started
+            used.append(_nvidia_smi_used_memory_gib(device))
+            for number in range(warmup_runs + repeat_runs):
+                started = time.perf_counter()
+                input_tokens, generated_tokens, text = _ask_vllm(
+                    port=port, model_name=model_name, prompts=prompts, max_new_tokens=max_new_tokens
                 )
-            try:
-                with urllib.request.urlopen(health_url, timeout=5):
-                    break
-            except OSError:
-                time.sleep(2)
-                waited += 2
-                if waited % 30 == 0:
-                    print(f"  Waiting for vLLM server ... ({waited}s elapsed)", flush=True)
-        else:
-            raise RuntimeError(f"vLLM server did not become healthy within 120 min at {base_url}")
-
-        load_seconds = time.perf_counter() - load_start
-        log_file.flush()
-        vllm_model_memory_gib = _parse_vllm_model_memory_gib(log_path)
-        load_used_gib = _nvidia_smi_used_memory_gib(device_index)
-        load_delta_gib = _positive_delta(load_used_gib, baseline_used_gib)
-        peak_used_gib = load_used_gib
-
-        payload = json.dumps(
-            {
-                "model": model_name,
-                "prompt": list(prompts),
-                "max_tokens": max_new_tokens,
-                "temperature": 0.0,
-            }
-        ).encode("utf-8")
-
-        completion_url = f"{base_url}/v1/completions"
-
-        def _http_generate() -> tuple[int, int, str]:
-            req = urllib.request.Request(
-                completion_url,
-                data=payload,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=300) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-            usage = body.get("usage", {})
-            in_tokens = int(usage.get("prompt_tokens", 0))
-            out_tokens = int(usage.get("completion_tokens", 0))
-            choices = body.get("choices", [{}])
-            text = choices[0].get("text", "") if choices else ""
-            return in_tokens, out_tokens, text
-
-        for _ in range(warmup_runs):
-            _http_generate()
-            warmup_used_gib = _nvidia_smi_used_memory_gib(device_index)
-            if warmup_used_gib is not None:
-                peak_used_gib = max(peak_used_gib or warmup_used_gib, warmup_used_gib)
-
-        durations: list[float] = []
-        input_tokens = 0
-        generated_tokens = 0
-        response_preview = ""
-        for _ in range(repeat_runs):
-            start = time.perf_counter()
-            i_tok, g_tok, text = _http_generate()
-            durations.append(time.perf_counter() - start)
-            input_tokens = i_tok
-            generated_tokens = g_tok
-            response_preview = text[:400]
-            repeat_used_gib = _nvidia_smi_used_memory_gib(device_index)
-            if repeat_used_gib is not None:
-                peak_used_gib = max(peak_used_gib or repeat_used_gib, repeat_used_gib)
-
-    finally:
-        try:
-            _stop_server(proc)
-        finally:
-            log_file.close()
-
-    peak_delta_gib = _positive_delta(peak_used_gib, baseline_used_gib)
-    gpu_memory_delta_gib = _max_positive(load_delta_gib, peak_delta_gib)
-    if vllm_model_memory_gib is None:
-        vllm_model_memory_gib = _parse_vllm_model_memory_gib(log_path)
-    try:
-        os.unlink(log_path)
-    except OSError:
-        pass
-
+                if number >= warmup_runs:
+                    durations.append(time.perf_counter() - started)
+                used.append(_nvidia_smi_used_memory_gib(device))
+        log = log_path.read_text(encoding="utf-8", errors="replace")
     _clear_cuda()
 
+    peak = max((value for value in used if value is not None), default=None)
+    more_memory = None
+    if peak is not None and used_before is not None and peak > used_before:
+        more_memory = peak - used_before
     mean_seconds = sum(durations) / len(durations)
     return GPUBenchmarkRun(
         model=model_name,
@@ -784,9 +673,9 @@ def _run_vllm_benchmark(
         generated_tokens_per_second=generated_tokens / mean_seconds,
         input_tokens=input_tokens,
         generated_tokens=generated_tokens,
-        model_memory_gib=vllm_model_memory_gib,
-        gpu_memory_delta_gib=gpu_memory_delta_gib,
-        response_preview=response_preview,
+        model_memory_gib=_parse_vllm_model_memory_gib(log),
+        gpu_memory_delta_gib=more_memory,
+        response_preview=text[:400],
     )
 
 
@@ -855,10 +744,7 @@ def run_single_gpu_benchmark(
                     "error": _skipped_variant_kernel_reason(variant=variant, kernel=kernel),
                 }
             )
-        _require_cuda_stack()
         if kernel == "vllm":
-            if importlib.util.find_spec("vllm") is None:
-                raise RuntimeError("vLLM is not installed.")
             return _run_vllm_benchmark(
                 model_name=model_name,
                 variant=variant,
@@ -875,7 +761,7 @@ def run_single_gpu_benchmark(
         import torch
 
         _clear_cuda()
-        with _sdpa_kernel_context(kernel):
+        with _attention_kernel(kernel):
             load_start = time.perf_counter()
             model, tokenizer = _load_model_and_tokenizer(
                 model_name=model_name,
@@ -1038,6 +924,7 @@ def run_gpu_benchmarks(
         vllm_max_model_len=vllm_max_model_len,
         vllm_gpu_memory_utilization=vllm_gpu_memory_utilization,
     )
+    _require_cuda(kernels)
     environment = collect_gpu_environment()
     runs: list[GPUBenchmarkRun] = []
     planned_runs, skipped_runs = _benchmark_combinations(
@@ -1160,407 +1047,3 @@ def format_gpu_benchmark_summary(payload: dict[str, Any]) -> str:
     lines.append(f"JSON:       {payload['config']['output_json']}")
     lines.append(f"Report:     {payload['config']['report_html']}")
     return "\n".join(lines)
-
-
-def _short_model(model: str) -> str:
-    return model.rstrip("/").split("/")[-1]
-
-
-def _run_label(run: dict[str, Any]) -> str:
-    return f"{_short_model(run['model'])} / {run['variant']} / {run['kernel']}"
-
-
-def _report_memory_gib(row: dict[str, Any]) -> float | None:
-    for key in ("model_memory_gib", "peak_allocated_gib", "peak_reserved_gib"):
-        value = row.get(key)
-        if isinstance(value, int | float) and value > 0:
-            return float(value)
-    return None
-
-
-def _report_total_gpu_memory_gib(row: dict[str, Any]) -> float | None:
-    for key in ("gpu_memory_delta_gib", "peak_allocated_gib", "peak_reserved_gib"):
-        value = row.get(key)
-        if isinstance(value, int | float) and value > 0:
-            return float(value)
-    return None
-
-
-def _fmt(value: Any, digits: int = 2, suffix: str = "") -> str:
-    if isinstance(value, int | float):
-        return f"{value:.{digits}f}{suffix}"
-    return "-"
-
-
-def _bar_chart(
-    *,
-    rows: list[dict[str, Any]],
-    metric: str,
-    title: str,
-    unit: str,
-    lower_is_better: bool = False,
-) -> str:
-    valid = [row for row in rows if isinstance(row.get(metric), int | float)]
-    if not valid:
-        return f"<section><h2>{html.escape(title)}</h2><p>No successful measurements.</p></section>"
-
-    width = 980
-    row_h = 32
-    label_w = 330
-    chart_w = width - label_w - 110
-    height = 58 + row_h * len(valid)
-    max_value = max(float(row[metric]) for row in valid) or 1.0
-    rank = sorted(
-        valid,
-        key=lambda row: float(row[metric]),
-        reverse=not lower_is_better,
-    )
-    best_id = id(rank[0])
-
-    bars = []
-    for index, row in enumerate(valid):
-        value = float(row[metric])
-        y = 42 + index * row_h
-        bar_w = max(2, int(chart_w * value / max_value))
-        color = "#2f7d6d" if id(row) == best_id else "#5b78d6"
-        label = html.escape(_run_label(row))
-        value_label = html.escape(_fmt(value, 2, unit))
-        bars.append(
-            f'<text x="0" y="{y + 17}" class="label">{label}</text>'
-            f'<rect x="{label_w}" y="{y}" width="{bar_w}" height="20" rx="3" fill="{color}" />'
-            f'<text x="{label_w + bar_w + 8}" y="{y + 16}" class="value">{value_label}</text>'
-        )
-
-    axis_note = "Lower is better" if lower_is_better else "Higher is better"
-    return (
-        f"<section><h2>{html.escape(title)}</h2>"
-        f'<svg viewBox="0 0 {width} {height}" role="img" '
-        f'aria-label="{html.escape(title)}">'
-        f'<text x="0" y="20" class="axis-note">{axis_note}</text>'
-        f"{''.join(bars)}</svg></section>"
-    )
-
-
-def _numeric(value: Any) -> float | None:
-    if isinstance(value, int | float):
-        return float(value)
-    return None
-
-
-def _best_fp8_speedup(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], float] | None:
-    bf16_by_model_kernel: dict[tuple[Any, Any], float] = {}
-    for row in rows:
-        throughput = _numeric(row.get("generated_tokens_per_second"))
-        if row.get("status") == "ok" and row.get("variant") == "bf16" and throughput:
-            bf16_by_model_kernel[(row.get("model"), row.get("kernel"))] = throughput
-
-    comparisons: list[tuple[dict[str, Any], float]] = []
-    for row in rows:
-        variant = str(row.get("variant", ""))
-        throughput = _numeric(row.get("generated_tokens_per_second"))
-        baseline = bf16_by_model_kernel.get((row.get("model"), row.get("kernel")))
-        if row.get("status") == "ok" and variant.startswith("fp8") and throughput and baseline:
-            comparisons.append((row, throughput / baseline))
-
-    return max(comparisons, key=lambda item: item[1], default=None)
-
-
-def _fp8_slowdowns(rows: list[dict[str, Any]]) -> list[tuple[dict[str, Any], float]]:
-    bf16_by_model_kernel: dict[tuple[Any, Any], float] = {}
-    for row in rows:
-        throughput = _numeric(row.get("generated_tokens_per_second"))
-        if row.get("status") == "ok" and row.get("variant") == "bf16" and throughput:
-            bf16_by_model_kernel[(row.get("model"), row.get("kernel"))] = throughput
-
-    comparisons: list[tuple[dict[str, Any], float]] = []
-    for row in rows:
-        variant = str(row.get("variant", ""))
-        throughput = _numeric(row.get("generated_tokens_per_second"))
-        baseline = bf16_by_model_kernel.get((row.get("model"), row.get("kernel")))
-        if (
-            row.get("status") == "ok"
-            and variant.startswith("fp8")
-            and throughput
-            and baseline
-            and throughput < baseline
-        ):
-            comparisons.append((row, throughput / baseline))
-    return sorted(comparisons, key=lambda item: item[1])
-
-
-def _report_conclusions(payload: dict[str, Any]) -> str:
-    rows = payload.get("runs", [])
-    summary = payload.get("summary", {})
-    config = payload.get("config", {})
-    models = ", ".join(str(model) for model in config.get("models", [])) or "the selected model"
-    variants = (
-        ", ".join(str(variant) for variant in config.get("variants", [])) or "selected variants"
-    )
-    kernels = ", ".join(str(kernel) for kernel in config.get("kernels", [])) or "selected kernels"
-
-    items = [f"This report is self-contained for {models} across {variants} on {kernels}."]
-
-    fastest = summary.get("fastest") or {}
-    if fastest:
-        items.append(
-            "Fastest completed run: "
-            f"{_run_label(fastest)} at "
-            f"{_fmt(fastest.get('generated_tokens_per_second'), suffix=' tok/s')}."
-        )
-    else:
-        items.append("No completed run is available yet; inspect failed/skipped rows below.")
-
-    fp8_speedup = _best_fp8_speedup(rows)
-    if fp8_speedup:
-        row, speedup = fp8_speedup
-        items.append(
-            "Best FP8 throughput comparison: "
-            f"{_run_label(row)} measured {speedup:.2f}x the BF16 "
-            "throughput for the same model and kernel."
-        )
-    elif any(str(row.get("variant", "")).startswith("fp8") for row in rows):
-        items.append(
-            "FP8 variants were included, but no successful BF16/FP8 pair was available "
-            "for a direct speedup calculation."
-        )
-
-    fp8_slowdowns = _fp8_slowdowns(rows)
-    if fp8_slowdowns:
-        row, speedup = fp8_slowdowns[0]
-        items.append(
-            "Slowest FP8 throughput comparison: "
-            f"{_run_label(row)} measured {speedup:.2f}x the BF16 "
-            "throughput for the same model and kernel. This can happen on small models or "
-            "short generations when FP8 quantization/KV conversion overhead is larger than "
-            "the memory-bandwidth savings."
-        )
-
-    failed_runs = int(summary.get("failed_runs") or 0)
-    skipped_runs = int(summary.get("skipped_runs") or 0)
-    if failed_runs or skipped_runs:
-        items.append(
-            f"Run status: {failed_runs} failed and {skipped_runs} skipped; the Measurements "
-            "table keeps the first error line beside each run."
-        )
-
-    vllm_memory_missing = any(
-        row.get("status") == "ok"
-        and row.get("kernel") == "vllm"
-        and row.get("gpu_memory_delta_gib") is None
-        and row.get("model_memory_gib") is None
-        for row in rows
-    )
-    vllm_memory_present = any(
-        row.get("status") == "ok"
-        and row.get("kernel") == "vllm"
-        and (row.get("gpu_memory_delta_gib") is not None or row.get("model_memory_gib") is not None)
-        for row in rows
-    )
-    if vllm_memory_present:
-        items.append(
-            "For vLLM rows, Model GiB is parsed from the engine's model-loading log. "
-            "GPU Delta GiB is the nvidia-smi used-memory delta, which includes the KV "
-            "cache block pool and other serving allocations."
-        )
-    elif vllm_memory_missing:
-        items.append(
-            "vLLM memory cells are blank because neither the engine model-loading log nor "
-            "the nvidia-smi fallback returned a usable memory measurement."
-        )
-
-    return (
-        '<section><h2>Conclusions</h2><ul class="conclusions">'
-        + "".join(f"<li>{html.escape(item)}</li>" for item in items)
-        + "</ul></section>"
-    )
-
-
-def write_gpu_benchmark_report(payload: dict[str, Any], report_html: str) -> None:
-    """Write a self-contained HTML report with tables and SVG plots."""
-
-    path = Path(report_html)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    rows = payload.get("runs", [])
-    ok_rows = [row for row in rows if row.get("status") == "ok"]
-    env = payload.get("environment", {})
-    torch_env = env.get("torch", {}) if isinstance(env.get("torch"), dict) else {}
-    summary = payload.get("summary", {})
-
-    table_rows = []
-    for row in rows:
-        error = row.get("error") or ""
-        table_rows.append(
-            "<tr>"
-            f"<td>{html.escape(_short_model(str(row.get('model', ''))))}</td>"
-            f"<td>{html.escape(str(row.get('variant')))}</td>"
-            f"<td>{html.escape(str(row.get('kernel')))}</td>"
-            f"<td>{html.escape(str(row.get('status')))}</td>"
-            f"<td>{_fmt(row.get('generated_tokens_per_second'))}</td>"
-            f"<td>{_fmt(_report_total_gpu_memory_gib(row))}</td>"
-            f"<td>{_fmt(row.get('model_memory_gib'))}</td>"
-            f"<td>{_fmt(row.get('compression_ratio_vs_bf16'), suffix='x')}</td>"
-            f"<td><code>{html.escape(error.splitlines()[0] if error else '')}</code></td>"
-            "</tr>"
-        )
-
-    fastest = summary.get("fastest") or {}
-    lowest = summary.get("lowest_memory") or {}
-    best = summary.get("best_compression") or {}
-    highlights = [
-        ("Fastest", fastest, "generated_tokens_per_second", " tok/s"),
-        ("Lowest memory", lowest, "memory_basis_gib", " GiB"),
-        ("Best compression", best, "compression_ratio_vs_bf16", "x"),
-    ]
-    highlight_cards = []
-    for title, row, metric, unit in highlights:
-        if not row:
-            continue
-        highlight_cards.append(
-            "<article>"
-            f"<h3>{html.escape(title)}</h3>"
-            f"<p>{html.escape(_run_label(row))}</p>"
-            f"<strong>{_fmt(row.get(metric), suffix=unit)}</strong>"
-            "</article>"
-        )
-
-    css = """
-    :root {
-      color-scheme: light;
-      font-family: Inter, ui-sans-serif, system-ui, sans-serif;
-    }
-    body { margin: 0; background: #f7f8fb; color: #17202a; }
-    header { background: #102033; color: white; padding: 36px 48px; }
-    main { max-width: 1180px; margin: 0 auto; padding: 28px 28px 48px; }
-    h1, h2, h3 { margin: 0; line-height: 1.15; }
-    h1 { font-size: 34px; }
-    h2 { font-size: 22px; margin-bottom: 16px; }
-    h3 { font-size: 15px; color: #506070; }
-    p { margin: 8px 0 0; }
-    section {
-      margin-top: 26px;
-      background: white;
-      border: 1px solid #dfe5ee;
-      border-radius: 8px;
-      padding: 22px;
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 14px;
-    }
-    article {
-      background: #eef4f2;
-      border: 1px solid #d6e5df;
-      border-radius: 8px;
-      padding: 16px;
-    }
-    article strong { display: block; margin-top: 12px; font-size: 24px; }
-    .conclusions { margin: 0; padding-left: 20px; }
-    .conclusions li { margin: 9px 0; }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td {
-      padding: 10px 9px;
-      border-bottom: 1px solid #e6ebf2;
-      text-align: left;
-      vertical-align: top;
-    }
-    th { color: #4c5c6d; font-weight: 700; background: #f2f5f8; }
-    code { white-space: pre-wrap; font-size: 12px; color: #6b1f35; }
-    svg { width: 100%; height: auto; display: block; }
-    .label { font-size: 13px; fill: #2c3745; }
-    .value, .axis-note { font-size: 12px; fill: #5d6978; }
-    .meta {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-      gap: 10px;
-    }
-    .meta div { background: #f4f6f9; padding: 12px; border-radius: 6px; }
-    """
-
-    created = html.escape(str(env.get("created_at", "unknown")))
-    device = html.escape(str(torch_env.get("device_name", "unknown")))
-    cuda = html.escape(str(torch_env.get("cuda_version", "unknown")))
-    torch_version = html.escape(str(torch_env.get("version", "unknown")))
-    compute = html.escape(str(torch_env.get("compute_capability", "unknown")))
-    highlight_html = "".join(highlight_cards) or "<p>No completed runs yet.</p>"
-    conclusions_html = _report_conclusions(payload)
-    chart_rows = [{**row, "report_memory_gib": _report_memory_gib(row)} for row in ok_rows]
-    throughput_chart = _bar_chart(
-        rows=chart_rows,
-        metric="generated_tokens_per_second",
-        title="Generation Throughput",
-        unit=" tok/s",
-    )
-    memory_chart = _bar_chart(
-        rows=chart_rows,
-        metric="report_memory_gib",
-        title="Model Memory Footprint",
-        unit=" GiB",
-        lower_is_better=True,
-    )
-    total_gpu_chart_rows = [
-        {**row, "report_total_gpu_memory_gib": _report_total_gpu_memory_gib(row)} for row in ok_rows
-    ]
-    total_gpu_chart = _bar_chart(
-        rows=total_gpu_chart_rows,
-        metric="report_total_gpu_memory_gib",
-        title="Total GPU Memory Delta",
-        unit=" GiB",
-        lower_is_better=True,
-    )
-    compression_chart = _bar_chart(
-        rows=ok_rows,
-        metric="compression_ratio_vs_bf16",
-        title="Compression Ratio vs BF16 Memory Footprint",
-        unit="x",
-    )
-
-    doc = f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GPU Compression Benchmark Report</title>
-  <style>{css}</style>
-</head>
-<body>
-  <header>
-    <h1>GPU Compression Benchmark Report</h1>
-    <p>Generated {created}</p>
-  </header>
-  <main>
-    <section>
-      <h2>Environment</h2>
-      <div class="meta">
-        <div><strong>GPU</strong><p>{device}</p></div>
-        <div><strong>Compute capability</strong><p>{compute}</p></div>
-        <div><strong>PyTorch</strong><p>{torch_version}</p></div>
-        <div><strong>CUDA runtime</strong><p>{cuda}</p></div>
-      </div>
-    </section>
-    {conclusions_html}
-    <section>
-      <h2>Highlights</h2>
-      <div class="grid">{highlight_html}</div>
-    </section>
-    {throughput_chart}
-    {memory_chart}
-    {total_gpu_chart}
-    {compression_chart}
-    <section>
-      <h2>Measurements</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Model</th><th>Variant</th><th>Kernel</th><th>Status</th>
-            <th>Tok/s</th><th>GPU Delta GiB</th><th>Model GiB</th><th>Compression</th><th>Error</th>
-          </tr>
-        </thead>
-        <tbody>{"".join(table_rows)}</tbody>
-      </table>
-    </section>
-  </main>
-</body>
-</html>
-"""
-    path.write_text(doc, encoding="utf-8")

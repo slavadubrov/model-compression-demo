@@ -1,180 +1,57 @@
-# Reports And Benchmark Artifacts
+# Saved reports
 
-The repository can produce two report families:
+`reports/` holds the results of two runs from 29 June 2026. Both used one computer with an NVIDIA RTX 4090 (24 GB) under WSL2. Nobody has repeated them with the package versions that `uv.lock` names now.
 
-- quality-evaluation JSON from `demo.py quality-eval`
-- GPU benchmark JSON plus self-contained HTML from `demo.py gpu-benchmark`
-
-The checked-in report fixture is an RTX 4090 vLLM FP8 comparison:
-
-- `reports/rtx4090-fp8-comparison.json`
-- `reports/rtx4090-fp8-comparison.html`
-
-The HTML report is generated from the JSON payload and includes inline SVG bar
-charts for throughput, model memory, total GPU memory delta, and compression
-ratio. No external assets are needed to view it.
-
-## Checked-In Fixture Provenance
-
-The fixture was generated on `2026-06-29T14:49:40.084906+00:00` inside WSL2 on a
-machine with:
-
-- GPU: NVIDIA GeForce RTX 4090
-- compute capability: 8.9
-- GPU memory: 23.99 GiB reported by PyTorch
-- Python: 3.11.11
-- PyTorch: 2.11.0+cu130
-- vLLM: 0.23.0
-- benchmark kernel: `vllm`
-- vLLM max model length: 2048
-- vLLM GPU memory utilization: 0.92
-- warmup runs: 1
-- repeat runs: 1
-- generated tokens per run: 64
-
-Models and variants:
-
-| Model | Variant | Tok/s | Model GiB | GPU Delta GiB | Compression vs BF16 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Qwen/Qwen3-8B | bf16 | 84.58 | 15.27 | 22.39 | 1.00x |
-| Qwen/Qwen3-8B | fp8-dynamic | 122.24 | 8.80 | 22.97 | 1.74x |
-| Qwen/Qwen3-8B | fp8-dynamic-kv | 49.36 | 8.80 | 22.89 | 1.74x |
-| Qwen/Qwen3-0.6B | bf16 | 297.78 | 1.12 | 23.14 | 1.00x |
-| Qwen/Qwen3-0.6B | fp8-dynamic | 348.78 | 0.72 | 22.91 | 1.56x |
-| Qwen/Qwen3-0.6B | fp8-dynamic-kv | 210.29 | 0.72 | 22.97 | 1.56x |
-
-This fixture is useful for validating the report writer and demonstrating the
-shape of a real result. It should not be treated as a universal performance
-claim. Throughput and memory behavior depend on model revision, prompt mix,
-generation length, vLLM version, driver, CUDA runtime, GPU state, and concurrency
-settings.
-
-## JSON Structure
-
-GPU benchmark JSON has four top-level sections:
-
-| Key | Description |
+| File | Content |
 | --- | --- |
-| `environment` | Timestamp, Python/platform metadata, package versions, `nvidia-smi` output, and PyTorch CUDA device details when available. |
-| `config` | Models, variants, kernels, prompts, token counts, output paths, vLLM settings, and skipped run planning. |
-| `runs` | One row per model/variant/kernel combination with status, timings, token counts, memory measurements, compression ratio, preview text, and errors. |
-| `summary` | Compact rollup: total/ok/skipped/failed counts plus fastest, lowest-memory, and best-compression runs. |
+| `rtx4090-fp8-comparison.json` | Speed and memory of two models in vLLM, with 16-bit and 8-bit weights |
+| `rtx4090-fp8-comparison.html` | The same data as a page with charts. It needs no other files. |
+| `Qwen3-0.6B-W8A16-quality.json` | Qwen3-0.6B with 8-bit weights compared with the original |
 
-Quality-evaluation JSON is organized around the plan and enabled checks:
+## Speed and memory
 
-| Key | Description |
-| --- | --- |
-| `plan` | Base model, compressed model, mode, checks, prompts, dataset, limits, gates, and output path. |
-| `generation` | Side-by-side deterministic responses for configured prompts. |
-| `perplexity` | Base perplexity, compressed perplexity, absolute delta, and relative delta percent. |
-| `long_context` | Anchor-probe target length, base/compressed anchor booleans, and model responses. |
-| `lm_eval` | Subprocess command, return code, stdout, and stderr for base and compressed task runs. |
-| `summary` | `pass`, `fail`, or `needs_review` with failures and warnings. |
+| Model | Setting | Tokens/s | Weights, GiB | GPU memory in use, GiB |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3-8B | `bf16` | 84.58 | 15.27 | 22.39 |
+| Qwen3-8B | `fp8-dynamic` | 122.24 | 8.80 | 22.97 |
+| Qwen3-8B | `fp8-dynamic-kv` | 49.36 | 8.80 | 22.89 |
+| Qwen3-0.6B | `bf16` | 297.78 | 1.12 | 23.14 |
+| Qwen3-0.6B | `fp8-dynamic` | 348.78 | 0.72 | 22.91 |
+| Qwen3-0.6B | `fp8-dynamic-kv` | 210.29 | 0.72 | 22.97 |
 
-## Memory Interpretation
+- **One measurement for each row.** Both prompts went to the server in one request. They have 23 tokens together, and the model wrote 32 tokens for each. This says nothing about long prompts or many users.
+- **vLLM converted the weights itself.** The FP8 rows start the server with the original model and `--quantization=fp8_per_block`. They do not use a model that `quantize` wrote.
+- **Weights** is `model_memory_gib` in the file. It comes from vLLM's log line `Model loading took X GiB`.
+- **GPU memory in use** is `gpu_memory_delta_gib`: the memory that `nvidia-smi` showed during the run minus the memory before it. vLLM reserves most of the card for the KV cache, so all rows look alike.
+- **Versions:** vLLM 0.23.0, PyTorch 2.11.0 with CUDA 13.0, Transformers 5.12.1, Python 3.11.11. vLLM ran with `--max-model-len 2048` and `--gpu-memory-utilization 0.92`.
 
-The report separates two memory concepts:
-
-- `model_memory_gib`: model weight footprint. For vLLM rows this is parsed from
-  engine logs such as `Model loading took X GiB`.
-- `gpu_memory_delta_gib`: total `nvidia-smi` used-memory delta during the run.
-  This can include weights, CUDA graphs, runtime workspaces, KV-cache block pool,
-  and other serving allocations.
-
-Compression ratio uses model memory first, then falls back to allocator or total
-GPU memory when model memory is unavailable. With high
-`--vllm-gpu-memory-utilization`, vLLM intentionally reserves most remaining GPU
-memory for cache blocks, so total GPU delta can look similar across BF16 and FP8
-even when the model weights are much smaller.
-
-## Regeneration Commands
-
-Install the development environment:
-
-```bash
-uv sync --group dev
-```
-
-Install vLLM into the isolated serving environment:
+Measure again on your GPU:
 
 ```bash
 make install-serving
+make gpu-bench-vllm                                                 # 3 measurements, 64 new tokens
+make gpu-bench-vllm ARGS="--max-new-tokens 32 --repeat-runs 1"      # the settings of the saved run
 ```
 
-Regenerate the checked-in RTX 4090-style comparison:
+The new files go to `outputs/gpu-benchmark.json` and `outputs/gpu-benchmark.html`.
+
+## Quality
+
+The [README](../README.md#compare-it-with-the-original) shows the four results of this file.
+
+The file has two verdicts, because the tool of June 2026 could not read the scores that `lm_eval` printed:
+
+- `summary` is the verdict of June: `needs_review` with two warnings.
+- `checked_again` holds the two scores from the printed table and the verdict of the present rules: `needs_review` with one warning.
+
+Until December 2026 the name of the file was `Qwen3-0.6B-W4A16-quality.json`. The compressed model has 8-bit weights, so the name was wrong. `plan.output_json` in the file still shows it.
+
+Compare your own models:
 
 ```bash
-env PATH="$(pwd)/.venv-vllm/bin:$PATH" .venv-vllm/bin/python demo.py gpu-benchmark \
-  --models Qwen/Qwen3-8B,Qwen/Qwen3-0.6B \
-  --variants bf16,fp8-dynamic,fp8-dynamic-kv \
-  --kernels vllm \
-  --max-new-tokens 32 \
-  --warmup-runs 1 \
-  --repeat-runs 1 \
-  --vllm-max-model-len 2048 \
-  --vllm-gpu-memory-utilization 0.92 \
-  --output-json reports/rtx4090-fp8-comparison.json \
-  --report-html reports/rtx4090-fp8-comparison.html
+make install-compression
+make quantize     MODEL=Qwen/Qwen3-0.6B ALGORITHM=rtn-w8a16
+make quality-eval MODEL=Qwen/Qwen3-0.6B ALGORITHM=rtn-w8a16
 ```
 
-The Makefile wrapper for the same workflow is:
-
-```bash
-make gpu-bench-vllm
-```
-
-Generate a lighter dry-run plan without downloading models or touching CUDA:
-
-```bash
-uv run python demo.py gpu-benchmark --dry-run
-```
-
-Generate benchmark commands for target hardware instead of running the local
-CUDA harness:
-
-```bash
-uv run python demo.py benchmark-plan \
-  --model Qwen/Qwen3-8B \
-  --algorithms gptq-w4a16,rtn-w8a16,fp8-dynamic \
-  --dataset-name random \
-  --num-prompts 200 \
-  --input-len 1024 \
-  --output-len 256 \
-  --output-json reports/quantization-benchmark-plan.json
-```
-
-Generate quality-evaluation JSON after producing a compressed checkpoint:
-
-```bash
-uv run python demo.py quality-eval \
-  --base-model Qwen/Qwen3-8B \
-  --compressed-model outputs/Qwen3-8B-W4A16 \
-  --mode all \
-  --lm-eval-task hellaswag \
-  --lm-eval-limit 50 \
-  --max-perplexity-delta-pct 5 \
-  --output-json reports/qwen3-8b-w4a16-quality.json
-```
-
-Use dry-run mode when the full ML stack is not installed:
-
-```bash
-uv run python demo.py quality-eval \
-  --base-model Qwen/Qwen3-8B \
-  --compressed-model outputs/Qwen3-8B-W4A16 \
-  --lm-eval-task hellaswag \
-  --dry-run
-```
-
-## Report Verification
-
-After regenerating report artifacts, run:
-
-```bash
-uv run python -m pytest tests/test_gpu_benchmarks.py tests/test_project_metadata.py
-uv run python demo.py smoke-html
-```
-
-The GPU benchmark tests validate report rendering with a small synthetic payload;
-they do not require CUDA. The real `gpu-benchmark` command does require CUDA,
-model downloads or cached models, and the selected runtime stack.
+The result goes to `outputs/Qwen3-0.6B-W8A16-quality.json`.

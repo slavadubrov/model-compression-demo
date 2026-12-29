@@ -1,0 +1,30 @@
+{
+  "results": {
+    "hellaswag": {
+      "name": "hellaswag",
+      "alias": "hellaswag",
+      "sample_len": 50,
+      "acc,none": 0.2,
+      "acc_stderr,none": 0.05714285714285715,
+      "acc_norm,none": 0.2,
+      "acc_norm_stderr,none": 0.05714285714285715
+    }
+  },
+  "versions": {
+    "hellaswag": 1.0
+  },
+  "n-samples": {
+    "hellaswag": {
+      "original": 10042,
+      "effective": 50
+    }
+  },
+  "lm_eval_version": "0.4.13",
+  "config": {
+    "model": "hf",
+    "model_args": {
+      "pretrained": "./tiny"
+    },
+    "limit": 50.0
+  }
+}

@@ -1,446 +1,153 @@
-# LLM Serving Compression Demo and Selection Guide
+# Model compression demo
 
-![Choose a smaller model for inference. Model settings, estimate, benchmark plan.](docs/workflow.svg)
+A command-line tool for people who run an open LLM on their own GPU. It answers three questions:
 
-With [uv](https://docs.astral.sh/uv/) and Make, run these commands from the repository root. Python 3.14 is the default.
+1. **Does the model fit?** Estimate the memory with 16, 8 or 4 bits for each weight. No GPU needed.
+2. **How do I compress it?** Make a smaller model with [LLM Compressor](https://github.com/vllm-project/llm-compressor) and serve it with [vLLM](https://github.com/vllm-project/vllm).
+3. **Is it still good enough?** Compare it with the original and get `pass`, `fail` or `needs_review`.
 
-The optional quality and compression groups use a temporary [Pillow source pin](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08)
-for GHSA-rr9w-vmjp-9cg9. Install Git, a C compiler and the libjpeg and zlib
-development headers before syncing. Remove the pin once a patched release ships.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/one-card-four-settings.dark.svg">
+  <img alt="Qwen3-8B on a 24 GB card with four settings. An 8-bit cache doubles the room for requests from 19 to 39, but it was the slowest setting with 49.4 tokens per second." src="docs/diagrams/one-card-four-settings.svg" width="840">
+</picture>
 
-```sh
-make setup
-uv run --locked python demo.py list-algorithms
-```
+Smaller weights leave more memory for the KV cache. The cache stores what the model has already computed for each running request, so a server with more cache can answer more people at the same time.
 
-The default test suite uses Python 3.14. `make types` checks the optional ML
-imports in an isolated Python 3.12 environment with the compression group.
-This installs PyTorch and related packages. It does not fetch model weights.
-The compression group now targets llmcompressor 0.16.0 and Transformers 5.27.1.
-The saved reports describe earlier runs.
+The tool belongs to the article [Model Quantization Guide: Foundations to Production Serving](https://slavadubrov.com/blog/2026/07/05/model-quantization-in-2026-from-foundations-to-production-serving/). The article uses commit `62da453` and shows an older estimate: 10.44 GiB for the first example below, now 10.80 GiB.
 
-The runner pins Qwen3-8B, Qwen3-0.6B and WikiText in
-`compression_demo/revisions.py`. For another repository, set
-`COMPRESSION_DEMO_REVISIONS` to a JSON object mapping each repository name
-to its full 40-character commit SHA. Existing local paths need no revision.
-Use trusted local files and only enable remote code after reviewing the pinned source.
+## Start without a GPU
 
-![Compression Demo](docs/compression-demo.png)
-
-This repository accompanies the article
-[Model Quantization Guide: Foundations to Production Serving](https://slavadubrov.github.io/blog/2026/07/05/model-quantization-in-2026-from-foundations-to-production-serving/).
-It focuses on text LLM serving:
-`llm-compressor` GPTQ W4A16 and FP8 paths, current industry alternatives, local
-GGUF deployment, vLLM serving commands, and quality gates for deciding whether a
-compressed checkpoint is safe to promote.
-
-## What is included
-
-- `demo.py`: CLI for algorithm listing, recipe generation, memory estimation,
-  instance recommendations, size comparison, dry-run quantization, environment
-  checks, benchmark command planning, local CUDA benchmark reporting, quality
-  evaluation, and HTML smoke checks.
-- `compression_demo/`: importable planner, algorithm catalog, quality evals,
-  and recipe helpers.
-- `examples/`: focused code examples for `llm-compressor`, bitsandbytes,
-  GPTQModel, vLLM serving, representative calibration, and perplexity
-  comparison.
-- `index.html`: standalone guide for choosing algorithms, packages, and
-  GPU-memory targets.
-- `tests/`: pytest coverage for planner math, CLI behavior, quality evaluation,
-  project metadata, and the HTML guide structure.
-
-## Quick start
-
-Architecture notes and code diagrams live in [`docs/architecture.md`](docs/architecture.md).
-Checked-in report fixture provenance is documented in [`docs/reports.md`](docs/reports.md).
+You need [uv](https://docs.astral.sh/uv/) and Make. This does not install PyTorch.
 
 ```bash
-# List available algorithms and schemes
-uv run python demo.py list-algorithms
-uv run python demo.py list-schemes
-
-# Print a compression recipe
-uv run python demo.py recipe --algorithm gptq-w4a16
-uv run python demo.py recipe --algorithm fp8-dynamic
-
-# Estimate GPU memory for a configuration
-uv run python demo.py estimate \
-  --model-preset qwen3-8b --scheme w4a16 --context 4096 --concurrency 4
-
-# Run the memory/instance planner
+git clone https://github.com/slavadubrov/model-compression-demo.git
+cd model-compression-demo
+make setup
 uv run python demo.py plan \
   --model-preset qwen3-8b --goal fit-memory --hardware ampere --context 4096 --concurrency 4
-
-# Dry-run quantization (no GPU needed)
-uv run python demo.py quantize --dry-run
-uv run python demo.py quantize --algorithm fp8-dynamic --model Qwen/Qwen3-8B --dry-run
-
-# Print a vLLM serve command
-uv run python demo.py serve-command --algorithm fp8-dynamic --fp8-kv-cache --enable-prefix-caching
-
-# Generate reproducible vLLM benchmark commands
-uv run python demo.py benchmark-plan \
-  --model Qwen/Qwen3-8B \
-  --algorithms gptq-w4a16,rtn-w8a16,fp8-dynamic
-
-# Run tests
-uv run pytest
 ```
-
-Open `index.html` in a browser for the guide and calculator.
-
-## GPU benchmarking
-
-The `gpu-benchmark` command runs local CUDA generation tests and writes both
-machine-readable JSON and a self-contained HTML report with conclusions, tables,
-and SVG plots. It compares BF16 baseline against FP8 dynamic quantization via
-vLLM, measuring throughput, memory, and compression ratio.
-
-The default models are `Qwen/Qwen3-8B` (primary) and `Qwen/Qwen3-0.6B` (small
-comparison). Default variants are `bf16`, `fp8-dynamic` (W8A8 block-wise FP8),
-and `fp8-dynamic-kv` (W8A8 + FP8 KV cache).
-
-### Prerequisites
-
-```bash
-# Install vLLM in an isolated venv (required)
-make install-serving
-```
-
-### Running benchmarks
-
-**Quick smoke test** on a GPU with ≥ 8 GiB VRAM (BF16 only, PyTorch SDPA):
-
-```bash
-make gpu-bench
-```
-
-This benchmarks `Qwen3-8B` and `Qwen3-0.6B` with BF16 only. Expect ~15 min for
-the first run (model download) and ~3 min for subsequent runs.
-
-**Full FP8 benchmark** (vLLM, requires ≥ 24 GiB GPU, e.g., RTX 4090):
-
-```bash
-make gpu-bench-vllm
-```
-
-This benchmarks `Qwen/Qwen3-8B` with `bf16`, `fp8-dynamic`, and
-`fp8-dynamic-kv` through vLLM's serving engine. Writes results to
-`reports/rtx4090-qwen3-8b-fp8.json` and
-`reports/rtx4090-qwen3-8b-fp8.html`.
-
-**Compare two model sizes** (8B vs 0.6B):
-
-```bash
-uv run python demo.py gpu-benchmark \
-  --models Qwen/Qwen3-8B,Qwen/Qwen3-0.6B \
-  --variants bf16,fp8-dynamic,fp8-dynamic-kv \
-  --kernels vllm \
-  --max-new-tokens 64 \
-  --warmup-runs 1 \
-  --repeat-runs 3 \
-  --vllm-max-model-len 2048 \
-  --vllm-gpu-memory-utilization 0.92 \
-  --output-json reports/comparison.json \
-  --report-html reports/comparison.html
-```
-
-**Custom benchmark** (any model, any configuration):
-
-```bash
-uv run python demo.py gpu-benchmark \
-  --models meta-llama/Llama-3.1-8B \
-  --variants bf16,fp8-dynamic \
-  --kernels vllm \
-  --max-new-tokens 128 \
-  --warmup-runs 2 \
-  --repeat-runs 5 \
-  --vllm-max-model-len 4096 \
-  --vllm-gpu-memory-utilization 0.85 \
-  --output-json reports/llama3-fp8.json
-```
-
-**Preview the plan** (no GPU needed):
-
-```bash
-uv run python demo.py gpu-benchmark --dry-run
-```
-
-### Interpreting results
-
-The HTML report includes:
-
-- **Throughput table**: token/s per variant, with BF16 baseline.
-- **Memory table**: model memory and total GPU memory delta per variant.
-- **Compression ratio**: BF16 model memory ÷ variant model memory when available.
-- **SVG plots**: speed, model-memory, total-GPU-delta, and compression comparisons.
-
-The JSON output contains the full run data for further analysis.
-
-> **Note on memory measurement**: For vLLM rows, `model_memory_gib` is parsed from
-> vLLM's model-loading log (`Model loading took ... GiB`). `gpu_memory_delta_gib`
-> is the `nvidia-smi` used-memory delta, which includes model weights, CUDA
-> graphs, runtime workspaces, and vLLM's KV cache block pool. With high
-> `--vllm-gpu-memory-utilization`, the KV cache intentionally fills most of the
-> remaining GPU space, so total GPU delta can look almost identical across BF16
-> and FP8 even when the model weights are smaller. Compression ratios use model
-> memory first and fall back to allocator/total GPU memory only when model memory
-> is unavailable.
->
-> **Note on small models**: FP8 is not automatically faster. For small models or
-> very short generations, online FP8 quantization and FP8 KV-cache conversion
-> overhead can be larger than the memory-bandwidth savings. Increase
-> `--max-new-tokens`, `--repeat-runs`, and prompt batch size before drawing a
-> steady-state throughput conclusion.
-
-## Model compression (quantization)
-
-### Installation
-
-Install the compression packages in the project venv. Keep vLLM in its own
-isolated environment (`make install-serving`) — current vLLM and llm-compressor
-releases require incompatible dependency stacks.
-
-```bash
-# Install llm-compressor and dependencies
-make install-compression
-
-# Install vLLM in a separate venv (for serving after compression)
-make install-serving
-```
-
-### Quick compression (dry-run first)
-
-Preview the command without running it:
-
-```bash
-uv run python demo.py quantize \
-  --algorithm gptq-w4a16 \
-  --model Qwen/Qwen3-8B \
-  --dry-run
-```
-
-### Full compression run
-
-```bash
-uv run python demo.py quantize \
-  --algorithm gptq-w4a16 \
-  --model Qwen/Qwen3-8B \
-  --output-dir outputs/Qwen3-8B-W4A16 \
-  --calibration-file examples/representative_calibration.jsonl \
-  --text-column text \
-  --num-calibration-samples 256 \
-  --max-seq-length 4096
-```
-
-For a smoke test, omit `--calibration-file` to use WikiText. For a real
-checkpoint, pass a JSONL or text file that matches production traffic:
-
-```bash
-uv run python demo.py quantize \
-  --algorithm fp8-dynamic \
-  --model Qwen/Qwen3-8B \
-  --output-dir outputs/Qwen3-8B-FP8-Dynamic \
-  --calibration-file traces/rag_queries.jsonl \
-  --text-column text
-```
-
-### Supported compression algorithms
-
-| Algorithm | Package | Scheme | Output format |
-|-----------|---------|--------|---------------|
-| `gptq-w4a16` | llm-compressor | GPTQ W4A16 | compressed-tensors |
-| `rtn-w8a16` | llm-compressor | RTN W8A16 | compressed-tensors |
-| `fp8-dynamic` | llm-compressor | FP8 Dynamic W8A8 | compressed-tensors |
-
-List all available:
-
-```bash
-uv run python demo.py list-algorithms
-```
-
-### Serving after compression
-
-Generate a vLLM serve command for the compressed checkpoint:
-
-```bash
-uv run python demo.py serve-command \
-  --algorithm gptq-w4a16 \
-  --model-path outputs/Qwen3-8B-W4A16 \
-  --tensor-parallel-size 1 \
-  --port 8000 \
-  --enable-prefix-caching
-```
-
-The output is a ready-to-run shell command:
-
-```bash
-vllm serve outputs/Qwen3-8B-W4A16 --max-model-len 4096 --enable-prefix-caching
-```
-
-### Quality evaluation
-
-After compression, validate the checkpoint before promoting to production. Install
-quality-eval dependencies with `make install-quality`; `make quality-eval` runs
-that sync before executing the gate.
-
-```bash
-uv run python demo.py quality-eval \
-  --base-model Qwen/Qwen3-8B \
-  --compressed-model outputs/Qwen3-8B-W4A16 \
-  --mode all \
-  --lm-eval-task hellaswag \
-  --lm-eval-limit 50 \
-  --max-perplexity-delta-pct 5 \
-  --output-json reports/qwen3-8b-w4a16-quality.json
-```
-
-Dry-run first on machines without the full GPU stack:
-
-```bash
-uv run python demo.py quality-eval \
-  --base-model Qwen/Qwen3-8B \
-  --compressed-model outputs/Qwen3-8B-W4A16 \
-  --lm-eval-task hellaswag \
-  --dry-run
-```
-
-The JSON report contains a compact `summary.verdict` of `pass`, `fail`, or
-`needs_review`.
-
-Checks implemented:
-
-- Generation comparison: side-by-side deterministic responses.
-- Perplexity comparison: WikiText perplexity delta.
-- Task metrics: `lm_eval` task runs (e.g., `hellaswag`).
-- Long-context anchor probe: synthetic retrieval check.
-
-## Benchmark planning workflow
-
-The benchmark planner generates commands for a real vLLM benchmark run. Run the
-generated commands on the target serving hardware.
-
-```bash
-uv run python demo.py benchmark-plan \
-  --model Qwen/Qwen3-8B \
-  --algorithms gptq-w4a16,rtn-w8a16,fp8-dynamic \
-  --dataset-name random \
-  --num-prompts 200 \
-  --input-len 1024 \
-  --output-len 256 \
-  --output-json reports/quantization-benchmark-plan.json
-```
-
-Each row includes:
-
-- `serve_command`: vLLM serving command for the quantized variant.
-- `bench_command`: matching `vllm bench serve` command with the base-model
-  tokenizer, fixed `--random-*` lengths, `--max-concurrency 10`, and `--seed 42`.
-- `quality_eval_command`: quality-gate command to run before promoting.
-
-For a quick one-liner, run `make serve-bench-plan`.
-
-## Makefile recipes
-
-```bash
-make help             # List available recipes
-make venv             # uv sync --group dev --inexact
-make format           # Apply Ruff formatting
-make lint             # Run Ruff lint checks
-make test             # Run pytest suite
-make check            # format-check + lint + test + smoke-html
-make dev              # format + lint + test + smoke-check
-make clean            # Remove .venv and caches
-make smoke-html       # Validate HTML guide structure
-make dry-run-all      # Run article-support dry-run pipeline
-
-# GPU benchmarks
-make gpu-bench        # Quick smoke test (BF16, PyTorch SDPA)
-make gpu-bench-vllm   # Full FP8 benchmark (vLLM, Qwen3-8B, RTX 4090)
-
-# Compression and quality
-make install-quality       # Install quality-eval dependencies
-make quality-eval          # Run the quality gate
-make quality-eval-plan     # Dry-run the quality gate plan
-make install-compression   # Install llm-compressor + dependencies
-make install-serving       # Install vLLM in .venv-vllm
-make install-gptqmodel     # Install GPTQModel isolated
-
-# Custom runs
-make run ARGS="<args>"                     # Run demo.py with arbitrary args
-make plan PARAMS_B=13 HARDWARE=hopper      # Memory planner with vars
-make recipe ALGORITHM=fp8-dynamic          # Print a recipe
-
-# Variables accepted by most recipes
-make plan PARAMS_B=13 HARDWARE=hopper CONTEXT=8192 CONCURRENCY=8
-make gpu-bench \
-  GPU_MODELS=Qwen/Qwen3-8B,Qwen/Qwen3-0.6B \
-  GPU_VARIANTS=bf16,fp8-dynamic \
-  GPU_KERNELS=vllm
-```
-
-## Model architecture inputs
-
-The memory planner needs layer count, hidden size, and KV-head ratio. Start
-with built-in presets:
-
-```bash
-uv run python demo.py plan --model-preset qwen3-8b --hardware ada --goal throughput
-uv run python demo.py plan --model-preset qwen3-0.6b --hardware cpu
-```
-
-For a model not listed, pass a local Hugging Face `config.json`:
-
-```bash
-uv run python demo.py plan --params-b 13 --hf-config ./config.json --hardware hopper
-```
-
-## Practical algorithm defaults
-
-| Use case | Algorithm | Package |
-|----------|-----------|---------|
-| Fit model into GPU memory | `gptq-w4a16` | llm-compressor |
-| Throughput (Ada/Hopper) | `fp8-dynamic` | llm-compressor + vLLM |
-| Activation quantization (INT8) | SmoothQuant W8A8 | llm-compressor |
-| Fast experiments, QLoRA | NF4 | bitsandbytes |
-| CPU / Apple Silicon / edge | GGUF | llama.cpp / Ollama |
-| GPTQ/AWQ across runtimes | GPTQ | GPTQModel |
-
-## Memory model
 
 ```text
-total GPU ~= quantized weights + KV cache + runtime overhead + safety buffer
+Model:            Qwen3 8B (config.json of Qwen/Qwen3-8B)
+Parameters:       8.19 billion, 84.8% in the layers that are compressed
+Layers:           36, hidden size 4096, KV ratio 0.250
+Recipe:           gptq-w4a16, GPTQ W4A16
+To compress it:   2.35 GiB on the GPU, 18.31 GiB of CPU memory
+To serve it:      10.80 GiB on the GPU
+Smallest GPUs with this memory:
+  - NVIDIA A10G 24GB (AWS g5): fits, 13.2 GiB free
+  - ...
 ```
 
-For serving, KV cache often dominates when context length or concurrency rises.
-For offline compression: `llm-compressor` can onload decoder layers one at a
-time, but GPTQ-like methods also allocate auxiliary hessian memory for the
-active layer, and CPU/disk must hold the source model.
-
-Always validate with a real benchmark on the target serving engine, model
-family, prompt lengths, batch/concurrency shape, and quality metric.
-
-## Formatting
+`estimate` shows the parts of this number. With `--gpu-gib` it counts the requests that fit on your card:
 
 ```bash
-uv sync --group dev
-uv run ruff format .
-uv run ruff check .
+uv run python demo.py estimate \
+  --model-preset qwen3-8b --scheme w4a16 --context 4096 --concurrency 4 --gpu-gib 24
 ```
 
-Heavyweight ML packages are intentionally not declared as project extras. `uv`
-resolves optional dependencies while locking the project, so putting CUDA-only
-packages such as `vllm` in `[project.optional-dependencies]` can break a normal
-`uv sync --group dev` on local development machines.
+You can also open `index.html` in a browser. It is a calculator with the same formula.
 
-## Article support references
+## Compress a model
 
-This demo supports the compression and quantization article with:
+This needs an NVIDIA GPU. The result goes to `outputs/Qwen3-8B-W4A16`.
 
-- executable LLM serving workflows for RTN W8A16, GPTQ W4A16, and dynamic FP8.
-- local-runtime guidance for GGUF CPU and Apple Silicon deployment.
-- `index.html` links AutoRound, NVFP4/MXFP4, and SVDQuant/Nunchaku as paths the CLI does not run.
-- current upstream package docs and repositories linked from the HTML guide.
+```bash
+make install-compression
+uv run python demo.py quantize \
+  --algorithm gptq-w4a16 --model Qwen/Qwen3-8B --calibration-file my-prompts.jsonl
+```
 
-The HTML guide is the reader-facing package, algorithm, and hardware selector.
+| Recipe | Weights | Use it when | Needs text |
+| --- | --- | --- | --- |
+| `gptq-w4a16` | 4 bits | the model does not fit on the GPU | yes |
+| `fp8-dynamic` | 8 bits | you want more tokens per second and have an Ada, Hopper or newer GPU | no |
+| `rtn-w8a16` | 8 bits | you want a quick first try, or your GPU is older | no |
+
+GPTQ reads text to decide how to round the weights. Give it prompts like your real ones, in the form of [this example](examples/representative_calibration.jsonl). Without `--calibration-file` it uses WikiText, which is good enough for a first try only.
+
+Add `--dry-run` to see the settings without running anything. `demo.py recipe` prints the same step as a short Python script.
+
+## Serve it
+
+vLLM needs other package versions than LLM Compressor, so it gets its own environment.
+
+```bash
+make install-serving
+uv run python demo.py serve-command --algorithm gptq-w4a16
+```
+
+This prints the command that starts the server:
+
+```text
+.venv-vllm/bin/vllm serve outputs/Qwen3-8B-W4A16 --host 127.0.0.1 --max-model-len 4096
+```
+
+## Compare it with the original
+
+```bash
+uv run python demo.py quality-eval \
+  --base-model Qwen/Qwen3-8B --compressed-model outputs/Qwen3-8B-W4A16 \
+  --output-json outputs/quality.json
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/needs-review.dark.svg">
+  <img alt="Four checks of Qwen3-0.6B with 8-bit weights. It stays within every limit. The original did not find the hidden sentence, so the verdict is needs_review." src="docs/diagrams/needs-review.svg" width="840">
+</picture>
+
+| Check | `fail` when | Change it with |
+| --- | --- | --- |
+| Same answers to your prompts | never, you read them | `--prompt` |
+| Perplexity on WikiText | it rises by more than 5% | `--max-perplexity-delta-pct` |
+| A sentence hidden in a long text | only the original finds it | `--long-context-tokens` |
+| A task from [lm_eval](https://github.com/EleutherAI/lm-evaluation-harness) | the score falls by more than 0.02 | `--lm-eval-task`, `--max-task-regression` |
+
+`needs_review` means that a check could not decide. The exit code is 2 for `fail` and 0 for the other two, so a script can stop there. The default of 50 questions is small: in the figure the random error is larger than the limit. Use a higher `--lm-eval-limit` for a real decision.
+
+## Measured on an RTX 4090
+
+One measurement with two short prompts, 29 June 2026, vLLM 0.23.0:
+
+| Model | 16-bit weights | 8-bit weights (FP8) | 8-bit weights and 8-bit cache |
+| --- | ---: | ---: | ---: |
+| Qwen3-8B | 84.6 tokens/s | 122.2 tokens/s | 49.4 tokens/s |
+| Qwen3-0.6B | 297.8 tokens/s | 348.8 tokens/s | 210.3 tokens/s |
+
+vLLM converted the weights itself while it loaded the original model, so this does not measure the output of `quantize`. Nobody has repeated the runs with the present package versions. `make gpu-bench-vllm` measures on your GPU. [Saved reports](docs/reports.md) has the memory values and all settings.
+
+## Other models
+
+Download the `config.json` of the model and pass it. For Llama, Mistral, Qwen2 and Qwen3 the tool counts the parameters itself; for other models add `--params-b`.
+
+```bash
+uv run python demo.py plan --hf-config ./config.json --params-b 13 --hardware hopper
+```
+
+`quantize` and `quality-eval` use a fixed commit for the two Qwen3 models and WikiText ([revisions.py](compression_demo/revisions.py)). For any other name they take the newest version and say so.
+
+## How the estimate is made
+
+| Part | Formula | First example |
+| --- | --- | ---: |
+| Weights | parameters × average bits / 8 | 5.55 GiB |
+| KV cache | 2 × layers × hidden size × KV ratio × tokens × requests × 2 bytes | 2.25 GiB |
+| Engine | 15% of the weights, at least 2 GiB | 2.00 GiB |
+| Safety buffer | 10% of the sum, at least 1 GiB | 1.00 GiB |
+
+- **Average bits:** the recipes compress the linear layers. In Qwen3-8B these hold 84.8% of the parameters; the rest keeps 16 bits. A "4-bit" model therefore has 5.8 bits on average.
+- **Checked:** for 8 bits the formula gives 8.79 GiB and vLLM reported 8.80. For 4 bits it gives 5.55 GiB, and a [published checkpoint](https://huggingface.co/RedHatAI/Qwen3-8B-quantized.w4a16) has 5.68, because the formula leaves out the scale factors.
+- **Not checked:** the engine and the buffer are rules of thumb. Test with your real prompts before you choose a GPU.
+
+## Development
+
+`make check` runs the formatter, Ruff, Pyrefly, Skylos and the tests. It needs no GPU and no PyTorch. The project uses Python 3.14 and supports 3.12 and newer. `make help` lists all commands.
+
+| Path | Content |
+| --- | --- |
+| `compression_demo/planner.py` | the estimate and the choice of recipe and GPU |
+| `compression_demo/recipes.py` | the three recipes and the vLLM command |
+| `compression_demo/evals.py` | the four checks and the verdict |
+| `compression_demo/gpu_benchmarks.py` | speed and memory on your GPU |
+
+License: [MIT](LICENSE).

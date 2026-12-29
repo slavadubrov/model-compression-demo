@@ -1,14 +1,13 @@
-"""Command line interface for the model compression demo."""
+"""The commands of the tool."""
 
 from __future__ import annotations
 
 import argparse
 import importlib
-import importlib.util
 import json
 import sys
-from collections.abc import Callable
-from html.parser import HTMLParser
+from contextlib import contextmanager
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from .benchmarks import (
@@ -19,6 +18,7 @@ from .benchmarks import (
 )
 from .catalog import ALGORITHMS, ARCH_TO_COMPUTE_CAPABILITY, GPU_INSTANCES, SCHEMES
 from .evals import (
+    CHECKS_BY_MODE,
     DEFAULT_LM_EVAL_LIMIT,
     DEFAULT_LM_EVAL_TASK,
     DEFAULT_MAX_PERPLEXITY_DELTA_PCT,
@@ -28,7 +28,6 @@ from .evals import (
     build_quality_eval_plan,
     format_quality_eval_plan,
     run_quality_eval,
-    validate_quality_runtime_args,
 )
 from .gpu_benchmarks import (
     DEFAULT_GPU_BENCHMARK_KERNELS,
@@ -49,476 +48,192 @@ from .model_specs import (
     architecture_from_hf_config,
     generic_architecture,
 )
-from .planner import build_plan, estimate_serving_memory, select_algorithm
+from .packages import SetupError, installed
+from .planner import (
+    GOALS,
+    average_weight_bits,
+    build_plan,
+    estimate_serving_memory,
+    requests_that_fit,
+    select_algorithm,
+)
 from .recipes import (
-    EXECUTABLE_QUANTIZATION_ALGORITHMS,
     build_vllm_serve_command,
     default_output_dir,
-    dry_run_quantization_command,
+    describe_quantization,
     recipe_snippet,
     run_llmcompressor_quantization,
 )
+from .revisions import WIKITEXT
 
-CommandHandler = Callable[[argparse.Namespace, argparse.ArgumentParser], int]
+
+@contextmanager
+def _usage_errors():
+    """Turn a wrong setting into one line and exit code 2."""
+    try:
+        yield
+    except (OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        raise SystemExit(2) from error
 
 
 def _gib(value: float) -> str:
     return f"{value:.2f} GiB"
 
 
-def _print_algorithm_table() -> None:
-    print("Algorithm                           Scheme        Package")
-    print("-" * 78)
-    for algorithm in ALGORITHMS.values():
-        print(f"{algorithm.name[:35]:35} {algorithm.scheme_key[:12]:12} {algorithm.package}")
+# estimate and plan
 
 
-def _print_scheme_table() -> None:
-    print("Scheme             Eff bits  Min CC  Package")
-    print("-" * 74)
-    for scheme in SCHEMES.values():
-        print(
-            f"{scheme.key[:18]:18} "
-            f"{scheme.effective_weight_bits:7.2f}  "
-            f"{scheme.min_compute_capability:6.1f}  "
-            f"{scheme.package}"
+def _add_model_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--model-preset", choices=sorted(MODEL_PRESETS))
+    parser.add_argument("--hf-config", help="a local config.json from Hugging Face")
+    parser.add_argument("--params-b", type=float, help="number of parameters in billions")
+    parser.add_argument("--layers", type=int, default=32)
+    parser.add_argument("--hidden-size", type=int, default=4096)
+    parser.add_argument(
+        "--kv-head-ratio",
+        type=float,
+        default=1.0,
+        help="key and value heads x head size / hidden size",
+    )
+    parser.add_argument("--context", type=int, default=4096, help="tokens of one request")
+    parser.add_argument("--concurrency", type=int, default=1, help="requests at the same time")
+    parser.add_argument("--kv-cache-bits", type=float, default=16)
+
+
+def _model(args: argparse.Namespace) -> ModelArchitecture:
+    if args.hf_config:
+        model = architecture_from_hf_config(args.hf_config)
+    elif args.model_preset:
+        model = MODEL_PRESETS[args.model_preset]
+    else:
+        model = generic_architecture(
+            layers=args.layers, hidden_size=args.hidden_size, kv_head_ratio=args.kv_head_ratio
         )
-
-
-def _folder_size(path: Path) -> int:
-    if not path.exists():
-        raise FileNotFoundError(path)
-    if path.is_file():
-        return path.stat().st_size
-    return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
-
-
-def _format_bytes(nbytes: int) -> str:
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if nbytes < 1024 or unit == "TiB":
-            return f"{nbytes:.1f} {unit}" if unit != "B" else f"{nbytes} B"
-        nbytes = nbytes / 1024
-    return f"{nbytes:.1f} TiB"
-
-
-def _installed(name: str) -> bool:
-    return importlib.util.find_spec(name) is not None
-
-
-def _module_status(name: str) -> str:
-    if not _installed(name):
-        return "missing"
-    try:
-        importlib.import_module(name)
-    except Exception as exc:  # pragma: no cover - depends on optional local stacks
-        return f"import-error: {type(exc).__name__}"
-    return "importable"
-
-
-def _resolve_architecture(args: argparse.Namespace) -> ModelArchitecture:
-    if getattr(args, "hf_config", None):
-        return architecture_from_hf_config(args.hf_config)
-    preset = getattr(args, "model_preset", None)
-    if preset:
-        return MODEL_PRESETS[preset]
-    return generic_architecture(
-        layers=args.layers,
-        hidden_size=args.hidden_size,
-        kv_head_ratio=args.kv_head_ratio,
-    )
-
-
-def _resolve_params_b(args: argparse.Namespace, architecture: ModelArchitecture) -> float:
     if args.params_b is not None:
-        return args.params_b
-    if architecture.params_b is not None:
-        return architecture.params_b
-    raise ValueError("Pass --params-b or choose a --model-preset with a parameter count.")
+        model = replace(model, params_b=args.params_b)
+    if model.params_b is None:
+        raise ValueError("Pass --params-b or a --model-preset.")
+    return model
 
 
-def _print_architecture_notes(architecture: ModelArchitecture) -> None:
-    print(f"Architecture:     {architecture.name} ({architecture.source})")
+def _print_model(model: ModelArchitecture) -> None:
+    print(f"Model:            {model.name} ({model.source})")
     print(
-        "Layers/hidden/KV: "
-        f"{architecture.layers} / {architecture.hidden_size} / {architecture.kv_head_ratio:.3f}"
+        f"Parameters:       {model.params_b:.2f} billion, "
+        f"{model.quantized_share:.1%} in the layers that are compressed"
     )
-    for note in architecture.notes:
+    print(
+        f"Layers:           {model.layers}, hidden size {model.hidden_size}, "
+        f"KV ratio {model.kv_head_ratio:.3f}"
+    )
+    for note in model.notes:
         print(f"Note:             {note}")
 
 
-class _HTMLSmokeParser(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self.h1 = 0
-        self.tables = 0
-        self.links = 0
-        self.scripts = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "h1":
-            self.h1 += 1
-        elif tag == "table":
-            self.tables += 1
-        elif tag == "a":
-            self.links += 1
-        elif tag == "script":
-            self.scripts += 1
-
-
-def _smoke_html(path: Path) -> None:
-    parser = _HTMLSmokeParser()
-    parser.feed(path.read_text(encoding="utf-8"))
-    missing = []
-    if parser.h1 != 1:
-        missing.append("exactly one h1")
-    if parser.tables < 3:
-        missing.append("at least three tables")
-    if parser.links < 8:
-        missing.append("source links")
-    if parser.scripts < 1:
-        missing.append("calculator script")
-    if missing:
-        raise AssertionError(f"HTML smoke check failed: missing {', '.join(missing)}")
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Plan and demo LLM model compression choices.")
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    subparsers.add_parser(
-        "list-algorithms", help="List compression algorithms covered by the demo."
-    )
-    subparsers.add_parser(
-        "list-schemes", help="List quantization schemes and hardware requirements."
-    )
-
-    estimate = subparsers.add_parser(
-        "estimate", help="Estimate serving memory for a model and scheme."
-    )
-    estimate.add_argument("--params-b", type=float, help="Model parameter count in billions.")
-    estimate.add_argument("--model-preset", choices=sorted(MODEL_PRESETS))
-    estimate.add_argument("--hf-config", help="Path to a local Hugging Face config.json.")
-    estimate.add_argument("--scheme", choices=sorted(SCHEMES), default="w4a16")
-    estimate.add_argument("--layers", type=int, default=32)
-    estimate.add_argument("--hidden-size", type=int, default=4096)
-    estimate.add_argument("--context", type=int, default=4096)
-    estimate.add_argument("--concurrency", type=int, default=1)
-    estimate.add_argument("--kv-cache-bits", type=float, default=16)
-    estimate.add_argument("--kv-head-ratio", type=float, default=1.0)
-    estimate.add_argument("--json", action="store_true")
-
-    plan = subparsers.add_parser("plan", help="Choose an algorithm and GPU memory target.")
-    plan.add_argument("--params-b", type=float)
-    plan.add_argument("--model-preset", choices=sorted(MODEL_PRESETS))
-    plan.add_argument("--hf-config", help="Path to a local Hugging Face config.json.")
-    plan.add_argument(
-        "--goal", default="fit-memory", help="Examples: fit-memory, quality, throughput, qlora."
-    )
-    plan.add_argument("--hardware", choices=sorted(ARCH_TO_COMPUTE_CAPABILITY), default="ampere")
-    plan.add_argument("--deployment", default="vllm")
-    plan.add_argument("--algorithm", choices=sorted(ALGORITHMS))
-    plan.add_argument("--layers", type=int, default=32)
-    plan.add_argument("--hidden-size", type=int, default=4096)
-    plan.add_argument("--context", type=int, default=4096)
-    plan.add_argument("--concurrency", type=int, default=1)
-    plan.add_argument("--kv-cache-bits", type=float, default=16)
-    plan.add_argument("--kv-head-ratio", type=float, default=1.0)
-
-    recipe = subparsers.add_parser("recipe", help="Print a reference recipe.")
-    recipe.add_argument("--algorithm", choices=sorted(ALGORITHMS), default="gptq-w4a16")
-
-    quantize = subparsers.add_parser("quantize", help="Run or dry-run llm-compressor quantization.")
-    quantize.add_argument(
-        "--algorithm", choices=EXECUTABLE_QUANTIZATION_ALGORITHMS, default="gptq-w4a16"
-    )
-    quantize.add_argument("--model", default="Qwen/Qwen3-8B")
-    quantize.add_argument("--output-dir")
-    quantize.add_argument("--dataset", default="wikitext")
-    quantize.add_argument("--dataset-config-name", default="wikitext-2-raw-v1")
-    quantize.add_argument(
-        "--calibration-file",
-        help="Representative JSONL or text calibration file. Overrides --dataset.",
-    )
-    quantize.add_argument("--text-column", default="text")
-    quantize.add_argument("--num-calibration-samples", type=int, default=256)
-    quantize.add_argument("--max-seq-length", type=int, default=4096)
-    quantize.add_argument("--dry-run", action="store_true")
-
-    serve = subparsers.add_parser("serve-command", help="Print a vLLM serve command.")
-    serve.add_argument("--algorithm", choices=sorted(ALGORITHMS), default="gptq-w4a16")
-    serve.add_argument("--model-path")
-    serve.add_argument("--max-model-len", type=int)
-    serve.add_argument("--tensor-parallel-size", type=int, default=1)
-    serve.add_argument("--port", type=int, default=8000)
-    serve.add_argument("--fp8-kv-cache", action="store_true")
-    serve.add_argument("--enable-prefix-caching", action="store_true")
-
-    benchmark = subparsers.add_parser(
-        "benchmark-plan",
-        help="Generate reproducible vLLM benchmark commands for quantized variants.",
-    )
-    benchmark.add_argument("--model", default="Qwen/Qwen3-8B")
-    benchmark.add_argument(
-        "--algorithms",
-        default="gptq-w4a16,rtn-w8a16,fp8-dynamic",
-        help="Comma-separated algorithm keys from list-algorithms.",
-    )
-    benchmark.add_argument("--dataset-name", default="random")
-    benchmark.add_argument("--num-prompts", type=int, default=200)
-    benchmark.add_argument("--input-len", type=int, default=1024)
-    benchmark.add_argument("--output-len", type=int, default=256)
-    benchmark.add_argument("--max-model-len", type=int, default=4096)
-    benchmark.add_argument("--max-concurrency", type=int, default=10)
-    benchmark.add_argument("--seed", type=int, default=42)
-    benchmark.add_argument("--port", type=int, default=8000)
-    benchmark.add_argument("--output-json")
-
-    gpu_benchmark = subparsers.add_parser(
-        "gpu-benchmark",
-        help="Run local CUDA generation benchmarks and write an HTML report.",
-    )
-    gpu_benchmark.add_argument(
-        "--models",
-        default=",".join(DEFAULT_GPU_BENCHMARK_MODELS),
-        help="Comma-separated Hugging Face model ids or local model paths.",
-    )
-    gpu_benchmark.add_argument(
-        "--variants",
-        default=",".join(DEFAULT_GPU_BENCHMARK_VARIANTS),
-        help=(
-            "Comma-separated variants: bf16, fp16, bnb-int8, bnb-nf4, fp8-dynamic, fp8-dynamic-kv."
-        ),
-    )
-    gpu_benchmark.add_argument(
-        "--kernels",
-        default=",".join(DEFAULT_GPU_BENCHMARK_KERNELS),
-        help="Comma-separated kernels: eager, sdpa, sdpa-flash, sdpa-math, flash-attn-2, vllm.",
-    )
-    gpu_benchmark.add_argument("--prompt", action="append", default=[])
-    gpu_benchmark.add_argument("--max-new-tokens", type=int, default=64)
-    gpu_benchmark.add_argument("--warmup-runs", type=int, default=1)
-    gpu_benchmark.add_argument("--repeat-runs", type=int, default=3)
-    gpu_benchmark.add_argument("--output-json", default="reports/gpu-benchmark-results.json")
-    gpu_benchmark.add_argument("--report-html", default="reports/gpu-benchmark-report.html")
-    gpu_benchmark.add_argument("--trust-remote-code", action="store_true")
-    gpu_benchmark.add_argument("--fail-fast", action="store_true")
-    gpu_benchmark.add_argument("--vllm-max-model-len", type=int, default=DEFAULT_VLLM_MAX_MODEL_LEN)
-    gpu_benchmark.add_argument(
-        "--vllm-gpu-memory-utilization",
-        type=float,
-        default=DEFAULT_VLLM_GPU_MEMORY_UTILIZATION,
-    )
-    gpu_benchmark.add_argument(
-        "--vllm-enforce-eager",
-        dest="vllm_enforce_eager",
-        action="store_true",
-    )
-    gpu_benchmark.add_argument("--dry-run", action="store_true")
-
-    compare = subparsers.add_parser(
-        "compare-size", help="Compare base and compressed model folder sizes."
-    )
-    compare.add_argument("--base-dir", required=True)
-    compare.add_argument("--compressed-dir", required=True)
-
-    quality = subparsers.add_parser(
-        "quality-eval",
-        help="Run or dry-run quality checks for a base and compressed model.",
-    )
-    quality.add_argument("--base-model", required=True)
-    quality.add_argument("--compressed-model", required=True)
-    quality.add_argument(
-        "--mode",
-        choices=["all", "generation", "perplexity", "long-context", "lm-eval"],
-        default="all",
-    )
-    quality.add_argument("--prompt", action="append", default=[])
-    quality.add_argument("--dataset", default="wikitext")
-    quality.add_argument("--dataset-config-name", default="wikitext-2-raw-v1")
-    quality.add_argument("--dataset-split", default="test")
-    quality.add_argument(
-        "--lm-eval-task",
-        help=f"Task name for lm_eval; defaults to {DEFAULT_LM_EVAL_TASK!r} in all/lm-eval mode.",
-    )
-    quality.add_argument("--lm-eval-limit", type=int, default=DEFAULT_LM_EVAL_LIMIT)
-    quality.add_argument("--long-context-tokens", type=int, default=4096)
-    quality.add_argument(
-        "--max-perplexity-delta-pct",
-        type=float,
-        default=DEFAULT_MAX_PERPLEXITY_DELTA_PCT,
-    )
-    quality.add_argument("--max-task-regression", type=float, default=DEFAULT_MAX_TASK_REGRESSION)
-    quality.add_argument(
-        "--allow-long-context-anchor-miss",
-        dest="require_long_context_anchor",
-        action="store_false",
-    )
-    quality.add_argument(
-        "--eval-loading",
-        choices=["sequential", "together"],
-        default="sequential",
-        help="Load base and compressed models sequentially or in the same process.",
-    )
-    quality.add_argument("--max-new-tokens", type=int, default=80)
-    quality.add_argument("--max-tokens", type=int, default=5000)
-    quality.add_argument("--stride", type=int, default=512)
-    quality.add_argument("--output-json")
-    quality.add_argument("--dry-run", action="store_true")
-
-    subparsers.add_parser("env", help="Show optional ML dependency availability.")
-
-    smoke = subparsers.add_parser(
-        "smoke-html", help="Validate that the HTML guide has the expected structure."
-    )
-    smoke.add_argument("--path", default=str(Path(__file__).parents[1] / "index.html"))
-
-    return parser
-
-
-def _run_list_algorithms(_args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
-    _print_algorithm_table()
-    return 0
-
-
-def _run_list_schemes(_args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
-    _print_scheme_table()
-    return 0
-
-
-def _run_estimate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    architecture = _resolve_architecture(args)
-    try:
-        params_b = _resolve_params_b(args, architecture)
-    except ValueError as exc:
-        parser.error(str(exc))
-        return 2
-
-    estimate = estimate_serving_memory(
-        params_b=params_b,
-        scheme_key=args.scheme,
-        layers=architecture.layers,
-        hidden_size=architecture.hidden_size,
-        context_tokens=args.context,
-        concurrency=args.concurrency,
-        kv_cache_bits=args.kv_cache_bits,
-        kv_head_ratio=architecture.kv_head_ratio,
-    )
+def _run_estimate(args: argparse.Namespace) -> int:
+    with _usage_errors():
+        model = _model(args)
+        estimate = estimate_serving_memory(
+            model,
+            args.scheme,
+            context_tokens=args.context,
+            concurrency=args.concurrency,
+            kv_cache_bits=args.kv_cache_bits,
+        )
+        fitting = None
+        if args.gpu_gib is not None:
+            fitting = requests_that_fit(
+                model,
+                args.scheme,
+                gpu_gib=args.gpu_gib,
+                context_tokens=args.context,
+                kv_cache_bits=args.kv_cache_bits,
+            )
     if args.json:
-        print(json.dumps(estimate.__dict__, indent=2, sort_keys=True))
-    else:
-        _print_architecture_notes(architecture)
-        print(f"Scheme:           {args.scheme}")
-        print(f"Weights:          {_gib(estimate.weight_gib)}")
-        print(f"KV cache:         {_gib(estimate.kv_cache_gib)}")
-        print(f"Runtime overhead: {_gib(estimate.runtime_overhead_gib)}")
-        print(f"Safety buffer:    {_gib(estimate.safety_buffer_gib)}")
-        print(f"Total target:     {_gib(estimate.total_gib)}")
+        print(json.dumps({**asdict(estimate), "requests_that_fit": fitting}, indent=2))
+        return 0
+    _print_model(model)
+    print(f"Scheme:           {args.scheme}")
+    print(f"Weights:          {_gib(estimate.weight_gib)}")
+    print(f"KV cache:         {_gib(estimate.kv_cache_gib)}")
+    print(f"Runtime overhead: {_gib(estimate.runtime_overhead_gib)}")
+    print(f"Safety buffer:    {_gib(estimate.safety_buffer_gib)}")
+    print(f"Total target:     {_gib(estimate.total_gib)}")
+    if fitting is not None:
+        print(f"Requests in {args.gpu_gib:g} GiB: {fitting}, each with {args.context} tokens")
     return 0
 
 
-def _run_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    architecture = _resolve_architecture(args)
-    try:
-        params_b = _resolve_params_b(args, architecture)
-    except ValueError as exc:
-        parser.error(str(exc))
-        return 2
-
-    algorithm_key = args.algorithm or select_algorithm(
-        goal=args.goal,
-        hardware=args.hardware,
-        deployment=args.deployment,
-    )
-    plan = build_plan(
-        params_b=params_b,
-        algorithm_key=algorithm_key,
-        layers=architecture.layers,
-        hidden_size=architecture.hidden_size,
-        context_tokens=args.context,
-        concurrency=args.concurrency,
-        kv_cache_bits=args.kv_cache_bits,
-        kv_head_ratio=architecture.kv_head_ratio,
-    )
+def _run_plan(args: argparse.Namespace) -> int:
+    with _usage_errors():
+        model = _model(args)
+        algorithm_key = args.algorithm or select_algorithm(goal=args.goal, hardware=args.hardware)
+        plan = build_plan(
+            model,
+            algorithm_key,
+            context_tokens=args.context,
+            concurrency=args.concurrency,
+            kv_cache_bits=args.kv_cache_bits,
+        )
     algorithm = ALGORITHMS[algorithm_key]
     scheme = SCHEMES[plan.scheme_key]
-    _print_architecture_notes(architecture)
-    print(f"Algorithm:         {algorithm.name}")
-    print(f"Scheme:            {scheme.label}")
-    print(f"Package:           {algorithm.package}")
-    print(f"{plan.serving_target_label}: {_gib(plan.serving_memory.total_gib)}")
-    print(f"Compression CPU:   {_gib(plan.compression_memory.cpu_gib)}")
-    if plan.compression_memory.gpu_gib > 0:
-        print(f"Compression GPU:   {_gib(plan.compression_memory.gpu_gib)}")
-    else:
-        print("Compression GPU:   not required for this local conversion path")
-    if plan.local_recommendations:
-        print("Recommended local runtimes:")
-        for rec in plan.local_recommendations:
-            print(f"  - {rec.name}: {_gib(rec.memory_target_gib)}; {rec.reason}")
-    else:
-        print("Recommended GPUs:")
-        for rec in plan.recommendations:
-            marker = "fits" if rec.fits else "needs sharding"
-            print(f"  - {rec.instance.name}: {marker}; {rec.reason}")
-    print("Notes:")
-    for note in plan.notes:
-        print(f"  - {note}")
+    _print_model(model)
+    print(f"Recipe:           {algorithm_key}, {algorithm.name}")
+    print(f"To compress it:   {_gib(plan.compression_memory.gpu_gib)} on the GPU,", end=" ")
+    print(f"{_gib(plan.compression_memory.cpu_gib)} of CPU memory")
+    print(f"To serve it:      {_gib(plan.serving_memory.total_gib)} on the GPU")
+    if ARCH_TO_COMPUTE_CAPABILITY[args.hardware] < scheme.min_compute_capability:
+        print(
+            f"Warning:          {scheme.label} needs compute capability "
+            f"{scheme.min_compute_capability} or newer, {args.hardware} has "
+            f"{ARCH_TO_COMPUTE_CAPABILITY[args.hardware]}"
+        )
+    print("Smallest GPUs with this memory:")
+    for choice in plan.recommendations:
+        gpu = choice.instance
+        print(f"  - {gpu.name} ({gpu.cloud_examples}): {choice.reason}")
     return 0
 
 
-def _run_recipe(args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
+# recipe, quantize and serve-command
+
+
+def _run_recipe(args: argparse.Namespace) -> int:
     print(recipe_snippet(args.algorithm), end="")
     return 0
 
 
-def _run_quantize(args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
-    output_dir = args.output_dir or default_output_dir(
-        model=args.model,
-        algorithm_key=args.algorithm,
-    )
+def _run_quantize(args: argparse.Namespace) -> int:
+    if args.calibration_file and args.algorithm != "gptq-w4a16":
+        with _usage_errors():
+            raise ValueError(f"{args.algorithm} reads no text, so --calibration-file has no effect")
+    settings = {
+        "algorithm_key": args.algorithm,
+        "model": args.model,
+        "output_dir": args.output_dir
+        or default_output_dir(model=args.model, algorithm_key=args.algorithm),
+        "dataset": args.dataset,
+        "dataset_config_name": args.dataset_config_name,
+        "calibration_file": args.calibration_file,
+        "text_column": args.text_column,
+        "num_calibration_samples": args.num_calibration_samples,
+        "max_seq_length": args.max_seq_length,
+    }
     if args.dry_run:
-        print(
-            dry_run_quantization_command(
-                algorithm_key=args.algorithm,
-                model=args.model,
-                output_dir=output_dir,
-                dataset=args.dataset,
-                dataset_config_name=args.dataset_config_name,
-                calibration_file=args.calibration_file,
-                text_column=args.text_column,
-                num_calibration_samples=args.num_calibration_samples,
-                max_seq_length=args.max_seq_length,
-            )
-        )
-        return 0
-
-    run_llmcompressor_quantization(
-        algorithm_key=args.algorithm,
-        model=args.model,
-        output_dir=output_dir,
-        dataset=args.dataset,
-        dataset_config_name=args.dataset_config_name,
-        calibration_file=args.calibration_file,
-        text_column=args.text_column,
-        num_calibration_samples=args.num_calibration_samples,
-        max_seq_length=args.max_seq_length,
-    )
+        print(describe_quantization(**settings))
+    else:
+        run_llmcompressor_quantization(**settings)
     return 0
 
 
-def _run_serve_command(args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
-    model_path = args.model_path or default_output_dir(
-        model="Qwen/Qwen3-8B",
-        algorithm_key=args.algorithm,
-    )
-    max_model_len = args.max_model_len
-    if max_model_len is None:
-        max_model_len = 32768 if args.algorithm == "fp8-dynamic" else 4096
+def _run_serve_command(args: argparse.Namespace) -> int:
+    fp8 = args.algorithm == "fp8-dynamic"
     print(
         build_vllm_serve_command(
-            algorithm_key=args.algorithm,
-            model_path=model_path,
-            max_model_len=max_model_len,
+            model_path=args.model_path
+            or default_output_dir(model="Qwen/Qwen3-8B", algorithm_key=args.algorithm),
+            max_model_len=args.max_model_len or (32768 if fp8 else 4096),
             tensor_parallel_size=args.tensor_parallel_size,
             port=args.port,
             fp8_kv_cache=args.fp8_kv_cache,
@@ -528,13 +243,48 @@ def _run_serve_command(args: argparse.Namespace, _parser: argparse.ArgumentParse
     return 0
 
 
-def _run_benchmark_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    try:
-        algorithm_keys = parse_algorithm_list(args.algorithms)
-    except ValueError as exc:
-        parser.error(str(exc))
-        return 2
+# quality-eval
 
+
+def _run_quality_eval(args: argparse.Namespace) -> int:
+    with _usage_errors():
+        plan = build_quality_eval_plan(
+            base_model=args.base_model,
+            compressed_model=args.compressed_model,
+            mode=args.mode,
+            prompts=tuple(args.prompt) or DEFAULT_PROMPTS,
+            max_new_tokens=args.max_new_tokens,
+            dataset=args.dataset,
+            dataset_config_name=args.dataset_config_name,
+            dataset_split=args.dataset_split,
+            max_tokens=args.max_tokens,
+            stride=args.stride,
+            max_perplexity_delta_pct=args.max_perplexity_delta_pct,
+            long_context_tokens=args.long_context_tokens,
+            require_long_context_anchor=args.require_long_context_anchor,
+            lm_eval_task=args.lm_eval_task,
+            lm_eval_limit=args.lm_eval_limit,
+            max_task_regression=args.max_task_regression,
+            output_json=args.output_json,
+        )
+    if args.dry_run:
+        print(format_quality_eval_plan(plan))
+        return 0
+    try:
+        results = run_quality_eval(plan)
+    except QualityGateError as error:
+        print(json.dumps(error.results, indent=2, sort_keys=True))
+        return 2
+    print(json.dumps(results, indent=2, sort_keys=True))
+    return 0
+
+
+# benchmark-plan and gpu-benchmark
+
+
+def _run_benchmark_plan(args: argparse.Namespace) -> int:
+    with _usage_errors():
+        algorithm_keys = parse_algorithm_list(args.algorithms)
     plan = build_benchmark_plan(
         model=args.model,
         algorithm_keys=algorithm_keys,
@@ -553,161 +303,262 @@ def _run_benchmark_plan(args: argparse.Namespace, parser: argparse.ArgumentParse
     return 0
 
 
-def _run_gpu_benchmark(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    try:
-        models = parse_csv(args.models)
-        variants = parse_csv(args.variants)
-        kernels = parse_csv(args.kernels)
-        prompts = tuple(args.prompt) if args.prompt else DEFAULT_GPU_BENCHMARK_PROMPTS
-        plan = build_gpu_benchmark_plan(
-            models=models,
-            variants=variants,
-            kernels=kernels,
-            prompts=prompts,
-            max_new_tokens=args.max_new_tokens,
-            warmup_runs=args.warmup_runs,
-            repeat_runs=args.repeat_runs,
-            output_json=args.output_json,
-            report_html=args.report_html,
-            vllm_max_model_len=args.vllm_max_model_len,
-            vllm_gpu_memory_utilization=args.vllm_gpu_memory_utilization,
-        )
-    except ValueError as exc:
-        parser.error(str(exc))
-        return 2
-
+def _run_gpu_benchmark(args: argparse.Namespace) -> int:
+    with _usage_errors():
+        settings = {
+            "models": parse_csv(args.models),
+            "variants": parse_csv(args.variants),
+            "kernels": parse_csv(args.kernels),
+            "prompts": tuple(args.prompt) or DEFAULT_GPU_BENCHMARK_PROMPTS,
+            "max_new_tokens": args.max_new_tokens,
+            "warmup_runs": args.warmup_runs,
+            "repeat_runs": args.repeat_runs,
+            "output_json": args.output_json,
+            "report_html": args.report_html,
+            "vllm_max_model_len": args.vllm_max_model_len,
+            "vllm_gpu_memory_utilization": args.vllm_gpu_memory_utilization,
+        }
+        plan = build_gpu_benchmark_plan(**settings)
     if args.dry_run:
         print(format_gpu_benchmark_plan(plan))
         return 0
-
     payload = run_gpu_benchmarks(
-        models=models,
-        variants=variants,
-        kernels=kernels,
-        prompts=prompts,
-        max_new_tokens=args.max_new_tokens,
-        warmup_runs=args.warmup_runs,
-        repeat_runs=args.repeat_runs,
-        output_json=args.output_json,
-        report_html=args.report_html,
+        **settings,
         trust_remote_code=args.trust_remote_code,
         fail_fast=args.fail_fast,
-        vllm_max_model_len=args.vllm_max_model_len,
-        vllm_gpu_memory_utilization=args.vllm_gpu_memory_utilization,
         vllm_enforce_eager=args.vllm_enforce_eager,
     )
     print(format_gpu_benchmark_summary(payload))
+    return 0 if payload["summary"]["ok_runs"] else 1
+
+
+# lists and small helpers
+
+
+def _run_list_algorithms(_args: argparse.Namespace) -> int:
+    print("Recipe       Weights  Calibration text             Best for")
+    for algorithm in ALGORITHMS.values():
+        bits = SCHEMES[algorithm.scheme_key].weight_bits
+        print(f"{algorithm.key:12} {bits:g} bits   {algorithm.calibration:28} {algorithm.best_for}")
     return 0
 
 
-def _run_compare_size(args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
-    base = _folder_size(Path(args.base_dir))
-    compressed = _folder_size(Path(args.compressed_dir))
+def _run_list_schemes(_args: argparse.Namespace) -> int:
+    share = MODEL_PRESETS["qwen3-8b"].quantized_share
+    print("Scheme       Weights  Average in Qwen3-8B  Compute capability")
+    for scheme in SCHEMES.values():
+        average = average_weight_bits(scheme.key, share)
+        print(
+            f"{scheme.key:12} {scheme.weight_bits:2g} bits  {average:5.2f} bits           "
+            f"{scheme.min_compute_capability} or newer"
+        )
+    return 0
+
+
+def _folder_size(path: Path) -> int:
+    if not path.exists():
+        raise FileNotFoundError(path)
+    if path.is_file():
+        return path.stat().st_size
+    return sum(file.stat().st_size for file in path.rglob("*") if file.is_file())
+
+
+def _run_compare_size(args: argparse.Namespace) -> int:
+    with _usage_errors():
+        base = _folder_size(Path(args.base_dir))
+        compressed = _folder_size(Path(args.compressed_dir))
     reduction = 0.0 if base == 0 else (1 - compressed / base) * 100
-    print(f"Base:       {_format_bytes(base)}")
-    print(f"Compressed: {_format_bytes(compressed)}")
+    print(f"Base:       {base / 1024**3:.3f} GiB")
+    print(f"Compressed: {compressed / 1024**3:.3f} GiB")
     print(f"Reduction:  {reduction:.1f}%")
     return 0
 
 
-def _run_quality_eval(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    prompts = tuple(args.prompt) if args.prompt else DEFAULT_PROMPTS
+def _module_status(name: str) -> str:
+    if not installed(name):
+        return "missing"
     try:
-        validate_quality_runtime_args(
-            max_new_tokens=args.max_new_tokens,
-            max_tokens=args.max_tokens,
-            stride=args.stride,
-        )
-        plan = build_quality_eval_plan(
-            base_model=args.base_model,
-            compressed_model=args.compressed_model,
-            mode=args.mode,
-            prompts=prompts,
-            dataset=args.dataset,
-            dataset_config_name=args.dataset_config_name,
-            dataset_split=args.dataset_split,
-            lm_eval_task=args.lm_eval_task,
-            lm_eval_limit=args.lm_eval_limit,
-            long_context_tokens=args.long_context_tokens,
-            max_perplexity_delta_pct=args.max_perplexity_delta_pct,
-            max_task_regression=args.max_task_regression,
-            require_long_context_anchor=args.require_long_context_anchor,
-            output_json=args.output_json,
-        )
-    except ValueError as exc:
-        parser.error(str(exc))
-        return 2
-    if args.dry_run:
-        print(format_quality_eval_plan(plan))
-        return 0
-
-    try:
-        results = run_quality_eval(
-            plan=plan,
-            max_new_tokens=args.max_new_tokens,
-            max_tokens=args.max_tokens,
-            stride=args.stride,
-            lm_eval_limit=args.lm_eval_limit,
-            sequential_models=args.eval_loading == "sequential",
-        )
-    except QualityGateError as exc:
-        print(json.dumps(exc.results, indent=2, sort_keys=True))
-        return 2
-
-    print(json.dumps(results, indent=2, sort_keys=True))
-    return 0
+        importlib.import_module(name)
+    except Exception as error:  # an optional package can fail in many ways
+        return f"cannot be imported: {type(error).__name__}"
+    return "ok"
 
 
-def _run_env(_args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
-    modules = [
+def _run_env(_args: argparse.Namespace) -> int:
+    for name in (
         "torch",
         "transformers",
         "datasets",
         "llmcompressor",
         "compressed_tensors",
-        "vllm",
+        "lm_eval",
         "bitsandbytes",
-        "gptqmodel",
-    ]
-    for module in modules:
-        print(f"{module:20} {_module_status(module)}")
-    print("\nKnown GPU classes:")
+        "vllm",
+    ):
+        print(f"{name:20} {_module_status(name)}")
+    print("\nGPUs that `plan` knows:")
     for gpu in GPU_INSTANCES:
-        print(f"{gpu.name:22} {gpu.memory_gib:6.1f} GiB  cc {gpu.compute_capability:>4}")
+        print(f"{gpu.name:20} {gpu.memory_gib:4g} GiB  compute capability {gpu.compute_capability}")
     return 0
 
 
-def _run_smoke_html(args: argparse.Namespace, _parser: argparse.ArgumentParser) -> int:
-    _smoke_html(Path(args.path))
-    print(f"HTML guide OK: {args.path}")
-    return 0
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Estimate, compress, serve and check a quantized LLM."
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
 
+    estimate = commands.add_parser("estimate", help="how much memory a model needs")
+    _add_model_options(estimate)
+    estimate.add_argument("--scheme", choices=sorted(SCHEMES), default="w4a16")
+    estimate.add_argument("--gpu-gib", type=float, help="count the requests that fit on this GPU")
+    estimate.add_argument("--json", action="store_true")
+    estimate.set_defaults(run=_run_estimate)
 
-COMMAND_HANDLERS: dict[str, CommandHandler] = {
-    "benchmark-plan": _run_benchmark_plan,
-    "compare-size": _run_compare_size,
-    "env": _run_env,
-    "estimate": _run_estimate,
-    "gpu-benchmark": _run_gpu_benchmark,
-    "list-algorithms": _run_list_algorithms,
-    "list-schemes": _run_list_schemes,
-    "plan": _run_plan,
-    "quality-eval": _run_quality_eval,
-    "quantize": _run_quantize,
-    "recipe": _run_recipe,
-    "serve-command": _run_serve_command,
-    "smoke-html": _run_smoke_html,
-}
+    plan = commands.add_parser("plan", help="choose a recipe and a GPU")
+    _add_model_options(plan)
+    plan.add_argument("--goal", choices=GOALS, default="fit-memory")
+    plan.add_argument("--hardware", choices=list(ARCH_TO_COMPUTE_CAPABILITY), default="ampere")
+    plan.add_argument("--algorithm", choices=sorted(ALGORITHMS), help="skip the choice")
+    plan.set_defaults(run=_run_plan)
+
+    recipe = commands.add_parser("recipe", help="print the LLM Compressor code of a recipe")
+    recipe.add_argument("--algorithm", choices=sorted(ALGORITHMS), default="gptq-w4a16")
+    recipe.set_defaults(run=_run_recipe)
+
+    quantize = commands.add_parser("quantize", help="compress a model")
+    quantize.add_argument("--algorithm", choices=sorted(ALGORITHMS), default="gptq-w4a16")
+    quantize.add_argument("--model", default="Qwen/Qwen3-8B")
+    quantize.add_argument("--output-dir")
+    quantize.add_argument("--dataset", default=WIKITEXT)
+    quantize.add_argument("--dataset-config-name", default="wikitext-2-raw-v1")
+    quantize.add_argument(
+        "--calibration-file",
+        help="JSONL or text file with texts like your real prompts, used instead of --dataset",
+    )
+    quantize.add_argument("--text-column", default="text")
+    quantize.add_argument("--num-calibration-samples", type=int, default=256)
+    quantize.add_argument("--max-seq-length", type=int, default=4096)
+    quantize.add_argument("--dry-run", action="store_true")
+    quantize.set_defaults(run=_run_quantize)
+
+    serve = commands.add_parser("serve-command", help="print the vLLM command for a checkpoint")
+    serve.add_argument("--algorithm", choices=sorted(ALGORITHMS), default="gptq-w4a16")
+    serve.add_argument("--model-path")
+    serve.add_argument("--max-model-len", type=int)
+    serve.add_argument("--tensor-parallel-size", type=int, default=1)
+    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--fp8-kv-cache", action="store_true")
+    serve.add_argument("--enable-prefix-caching", action="store_true")
+    serve.set_defaults(run=_run_serve_command)
+
+    quality = commands.add_parser(
+        "quality-eval", help="compare a compressed model with the original"
+    )
+    quality.add_argument("--base-model", required=True)
+    quality.add_argument("--compressed-model", required=True)
+    quality.add_argument("--mode", choices=list(CHECKS_BY_MODE), default="all")
+    quality.add_argument("--prompt", action="append", default=[])
+    quality.add_argument("--max-new-tokens", type=int, default=80)
+    quality.add_argument("--dataset", default=WIKITEXT, help="text for the perplexity check")
+    quality.add_argument("--dataset-config-name", default="wikitext-2-raw-v1")
+    quality.add_argument("--dataset-split", default="test")
+    quality.add_argument("--max-tokens", type=int, default=5000)
+    quality.add_argument("--stride", type=int, default=512)
+    quality.add_argument(
+        "--max-perplexity-delta-pct", type=float, default=DEFAULT_MAX_PERPLEXITY_DELTA_PCT
+    )
+    quality.add_argument("--long-context-tokens", type=int, default=4096, help="0 skips the check")
+    quality.add_argument(
+        "--allow-long-context-anchor-miss",
+        dest="require_long_context_anchor",
+        action="store_false",
+    )
+    quality.add_argument("--lm-eval-task", default=DEFAULT_LM_EVAL_TASK)
+    quality.add_argument(
+        "--lm-eval-limit", type=int, default=DEFAULT_LM_EVAL_LIMIT, help="number of questions"
+    )
+    quality.add_argument(
+        "--max-task-regression",
+        type=float,
+        default=DEFAULT_MAX_TASK_REGRESSION,
+        help="allowed fall of the score; with 50 questions, 0.02 is one question",
+    )
+    quality.add_argument("--output-json")
+    quality.add_argument("--dry-run", action="store_true")
+    quality.set_defaults(run=_run_quality_eval)
+
+    benchmark = commands.add_parser(
+        "benchmark-plan", help="print the vLLM commands for a speed comparison"
+    )
+    benchmark.add_argument("--model", default="Qwen/Qwen3-8B")
+    benchmark.add_argument(
+        "--algorithms", default=",".join(ALGORITHMS), help="recipes, separated by commas"
+    )
+    benchmark.add_argument("--dataset-name", default="random")
+    benchmark.add_argument("--num-prompts", type=int, default=200)
+    benchmark.add_argument("--input-len", type=int, default=1024)
+    benchmark.add_argument("--output-len", type=int, default=256)
+    benchmark.add_argument("--max-model-len", type=int, default=4096)
+    benchmark.add_argument("--max-concurrency", type=int, default=10)
+    benchmark.add_argument("--seed", type=int, default=42)
+    benchmark.add_argument("--port", type=int, default=8000)
+    benchmark.add_argument("--output-json")
+    benchmark.set_defaults(run=_run_benchmark_plan)
+
+    gpu = commands.add_parser("gpu-benchmark", help="measure speed and memory on this GPU")
+    gpu.add_argument(
+        "--models",
+        default=",".join(DEFAULT_GPU_BENCHMARK_MODELS),
+        help="Hugging Face names or local paths, separated by commas",
+    )
+    gpu.add_argument(
+        "--variants",
+        default=",".join(DEFAULT_GPU_BENCHMARK_VARIANTS),
+        help="bf16, fp16, bnb-int8, bnb-nf4, fp8-dynamic, fp8-dynamic-kv",
+    )
+    gpu.add_argument(
+        "--kernels",
+        default=",".join(DEFAULT_GPU_BENCHMARK_KERNELS),
+        help="eager, sdpa, sdpa-flash, sdpa-math, flash-attn-2, vllm",
+    )
+    gpu.add_argument("--prompt", action="append", default=[])
+    gpu.add_argument("--max-new-tokens", type=int, default=64)
+    gpu.add_argument("--warmup-runs", type=int, default=1)
+    gpu.add_argument("--repeat-runs", type=int, default=3)
+    gpu.add_argument("--output-json", default="outputs/gpu-benchmark.json")
+    gpu.add_argument("--report-html", default="outputs/gpu-benchmark.html")
+    gpu.add_argument("--trust-remote-code", action="store_true")
+    gpu.add_argument("--fail-fast", action="store_true")
+    gpu.add_argument("--vllm-max-model-len", type=int, default=DEFAULT_VLLM_MAX_MODEL_LEN)
+    gpu.add_argument(
+        "--vllm-gpu-memory-utilization", type=float, default=DEFAULT_VLLM_GPU_MEMORY_UTILIZATION
+    )
+    gpu.add_argument("--vllm-enforce-eager", action="store_true")
+    gpu.add_argument("--dry-run", action="store_true")
+    gpu.set_defaults(run=_run_gpu_benchmark)
+
+    compare = commands.add_parser("compare-size", help="compare the size of two model folders")
+    compare.add_argument("--base-dir", required=True)
+    compare.add_argument("--compressed-dir", required=True)
+    compare.set_defaults(run=_run_compare_size)
+
+    commands.add_parser("list-algorithms", help="list the recipes").set_defaults(
+        run=_run_list_algorithms
+    )
+    commands.add_parser("list-schemes", help="list the number formats").set_defaults(
+        run=_run_list_schemes
+    )
+    commands.add_parser("env", help="show which optional packages are installed").set_defaults(
+        run=_run_env
+    )
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    handler = COMMAND_HANDLERS.get(args.command)
-    if handler is None:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.run(args)
+    except SetupError as error:
+        print(error, file=sys.stderr)
         return 1
-    return handler(args, parser)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))

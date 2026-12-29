@@ -3,646 +3,275 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Model Compression Selection Guide</title>
+  <title>GPU memory of a quantized LLM</title>
   <style>
     :root {
-      color-scheme: light;
-      --ink: #1f2933;
-      --muted: #5c6672;
-      --line: #d9dee5;
-      --panel: #ffffff;
-      --soft: #f5f7fa;
-      --accent: #0b6bcb;
-      --accent-2: #16736a;
-      --warn: #8a5a00;
-      --bad: #9b1c1c;
-      --code: #102a43;
+      color-scheme: light dark;
+      --canvas: light-dark(#f7f7f4, #0c1210);
+      --surface: light-dark(#ffffff, #141d19);
+      --ink: light-dark(#17211b, #edf5f0);
+      --muted: light-dark(#59645e, #a8b8af);
+      --line: light-dark(#d8ddd9, #2b3b33);
+      --green: light-dark(#0b6b45, #71d6a8);
+      --signal: light-dark(#c50e72, #ff6fb6);
     }
-    * {
-      box-sizing: border-box;
-    }
+    * { box-sizing: border-box; }
     body {
-      margin: 0;
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0 auto;
+      max-width: 960px;
+      padding: 32px 16px 64px;
+      background: var(--canvas);
       color: var(--ink);
-      background: #eef2f6;
-      line-height: 1.55;
+      font: 16px/1.5 system-ui, sans-serif;
     }
-    header {
-      background:
-        linear-gradient(90deg, rgba(15, 49, 82, 0.90), rgba(14, 91, 84, 0.84)),
-        url("../../presentation/Screenshot 2026-06-15 at 15.50.06.png");
-      background-size: cover;
-      background-position: center;
-      color: white;
-      min-height: 420px;
-      display: flex;
-      align-items: end;
-      padding: 56px 24px 44px;
-    }
-    .hero {
-      width: min(1120px, 100%);
-      margin: 0 auto;
-    }
-    h1 {
-      max-width: 780px;
-      margin: 0 0 16px;
-      font-size: clamp(2.3rem, 6vw, 4.4rem);
-      line-height: 1.02;
-      letter-spacing: 0;
-    }
-    .hero p {
-      max-width: 780px;
-      margin: 0;
-      font-size: 1.1rem;
-      color: rgba(255, 255, 255, 0.92);
-    }
-    main {
-      width: min(1120px, calc(100% - 32px));
-      margin: 0 auto;
-      padding: 24px 0 64px;
-    }
-    section {
-      background: var(--panel);
+    h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 8px; }
+    h2 { font-size: 1.3rem; margin: 40px 0 8px; }
+    p { margin: 0 0 12px; max-width: 72ch; }
+    a { color: var(--green); }
+    code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; }
+    pre {
+      background: var(--surface);
       border: 1px solid var(--line);
       border-radius: 8px;
-      padding: 24px;
-      margin: 18px 0;
-      box-shadow: 0 1px 2px rgba(31, 41, 51, 0.06);
+      padding: 12px 16px;
+      overflow-x: auto;
     }
-    h2 {
-      margin: 0 0 12px;
-      font-size: 1.45rem;
-      letter-spacing: 0;
-    }
-    h3 {
-      margin: 20px 0 8px;
-      font-size: 1.05rem;
-      letter-spacing: 0;
-    }
-    p {
-      margin: 0 0 12px;
-      color: var(--muted);
-    }
-    a {
-      color: var(--accent);
-      text-decoration-thickness: 1px;
-    }
-    .grid {
+    .fields, .results {
       display: grid;
-      gap: 16px;
-    }
-    .grid.cols-3 {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-    .grid.cols-2 {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .callout {
-      border-left: 4px solid var(--accent);
-      background: #eef6ff;
-      padding: 12px 14px;
-      border-radius: 6px;
-      color: #243b53;
-    }
-    .callout strong {
-      color: var(--ink);
-    }
-    .decision {
-      display: grid;
-      grid-template-columns: 190px 1fr;
-      gap: 14px;
-      align-items: start;
-      border-top: 1px solid var(--line);
-      padding-top: 14px;
-      margin-top: 14px;
-    }
-    .badge {
-      display: inline-block;
-      font-size: 0.78rem;
-      font-weight: 700;
-      color: white;
-      background: var(--accent-2);
-      border-radius: 999px;
-      padding: 3px 9px;
-      margin-right: 6px;
-      white-space: nowrap;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin: 12px 0 4px;
-      font-size: 0.94rem;
-    }
-    th, td {
-      border: 1px solid var(--line);
-      padding: 10px;
-      vertical-align: top;
-      text-align: left;
-    }
-    th {
-      background: #f0f4f8;
-      color: #263849;
-    }
-    code, pre {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-      color: var(--code);
-    }
-    pre {
-      overflow: auto;
-      background: #edf1f5;
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      padding: 14px;
-      font-size: 0.9rem;
-    }
-    label {
-      display: block;
-      font-weight: 700;
-      font-size: 0.9rem;
-      margin-bottom: 6px;
-    }
-    input, select {
-      width: 100%;
-      border: 1px solid #b7c2ce;
-      border-radius: 6px;
-      padding: 9px 10px;
-      font: inherit;
-      background: white;
-      min-height: 42px;
-    }
-    .form-grid {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 14px;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
       margin: 16px 0;
     }
-    .result {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 12px;
-      margin-top: 16px;
+    label { display: block; color: var(--muted); font-size: 0.9rem; margin-bottom: 4px; }
+    input, select {
+      width: 100%;
+      height: 42px;
+      padding: 8px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink);
+      font: inherit;
     }
-    .metric {
-      background: var(--soft);
+    .results div {
+      background: var(--surface);
       border: 1px solid var(--line);
       border-radius: 8px;
-      padding: 14px;
-      min-height: 92px;
+      padding: 10px 14px;
     }
-    .metric span {
-      display: block;
-      color: var(--muted);
-      font-size: 0.82rem;
-      margin-bottom: 6px;
-    }
-    .metric strong {
-      font-size: 1.4rem;
-    }
-    .ok {
-      color: var(--accent-2);
-      font-weight: 700;
-    }
-    .warn {
-      color: var(--warn);
-      font-weight: 700;
-    }
-    .bad {
-      color: var(--bad);
-      font-weight: 700;
-    }
-    .flow {
-      display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
-      gap: 10px;
-      margin-top: 14px;
-    }
-    .flow div {
-      min-height: 112px;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      background: #f8fafc;
-      padding: 12px;
-    }
-    .flow strong {
-      display: block;
-      margin-bottom: 6px;
-    }
-    .sources li {
-      margin: 7px 0;
-    }
-    @media (max-width: 900px) {
-      .grid.cols-3,
-      .grid.cols-2,
-      .form-grid,
-      .result,
-      .flow {
-        grid-template-columns: 1fr;
-      }
-      .decision {
-        grid-template-columns: 1fr;
-      }
-      header {
-        min-height: 360px;
-      }
-      section {
-        padding: 18px;
-      }
-      table {
-        display: block;
-        overflow-x: auto;
-        white-space: nowrap;
-      }
-    }
+    .results span { display: block; color: var(--muted); font-size: 0.9rem; }
+    .results strong { font-size: 1.25rem; }
+    .results .total { border-color: var(--ink); }
+    .none { color: var(--signal); }
+    .table { overflow-x: auto; margin-bottom: 16px; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border-bottom: 1px solid var(--line); padding: 8px 12px 8px 0; text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    td code { white-space: nowrap; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="hero">
-      <h1>LLM Serving Compression Guide</h1>
-      <p>Choose a quantization algorithm, package, and memory target for text LLM serving. The guide supports a blog article on compression and quantization approaches, with executable RTN, GPTQ, FP8, GGUF planning, and clear stubs for article topics that need specialized runtimes.</p>
+  <h1>How much GPU memory does a quantized model need?</h1>
+  <p>
+    This page does the same calculation as <code>demo.py estimate</code>, in your browser. It starts
+    with Qwen3-8B. For another model, take the values from its <code>config.json</code>.
+  </p>
+
+  <div class="fields">
+    <div>
+      <label for="params">Parameters, billions</label>
+      <input id="params" type="number" min="0.1" step="0.01" value="8.19">
     </div>
-  </header>
+    <div>
+      <label for="scheme">Number format of the weights</label>
+      <select id="scheme"></select>
+    </div>
+    <div>
+      <label for="share">Weights that are compressed, %</label>
+      <input id="share" type="number" min="1" max="100" step="0.1" value="84.8">
+    </div>
+    <div>
+      <label for="layers">Layers</label>
+      <input id="layers" type="number" min="1" step="1" value="36">
+    </div>
+    <div>
+      <label for="hidden">Hidden size</label>
+      <input id="hidden" type="number" min="1" step="1" value="4096">
+    </div>
+    <div>
+      <label for="kvratio">KV ratio</label>
+      <input id="kvratio" type="number" min="0.01" step="0.01" value="0.25">
+    </div>
+    <div>
+      <label for="context">Tokens in each request</label>
+      <input id="context" type="number" min="1" step="1" value="4096">
+    </div>
+    <div>
+      <label for="concurrency">Requests at the same time</label>
+      <input id="concurrency" type="number" min="1" step="1" value="4">
+    </div>
+    <div>
+      <label for="kvbits">Bits of the KV cache</label>
+      <select id="kvbits">
+        <option value="16">16</option>
+        <option value="8">8</option>
+      </select>
+    </div>
+  </div>
 
-  <main>
-    <section>
-      <h2>Default Recommendation</h2>
-      <div class="callout">
-        <strong>Start with `llm-compressor` unless your deployment target says otherwise.</strong>
-        This repo executes the beginner-safe RTN, GPTQ, and dynamic FP8 LLM paths, then provides non-executable recipe stubs for AutoRound, NVFP4/MXFP4, and SVDQuant/Nunchaku so unsupported article topics are explicit.
-      </div>
-      <div class="decision">
-        <div><span class="badge">Fit memory</span></div>
-        <p>Use GPTQ W4A16 with `llm-compressor` when the model does not fit comfortably in VRAM. Calibrate on a small representative dataset, quantize Linear layers, keep `lm_head` higher precision, then evaluate size, generation, perplexity, task metrics, and long-context behavior.</p>
-      </div>
-      <div class="decision">
-        <div><span class="badge">Throughput</span></div>
-        <p>Use dynamic FP8 W8A8 on Ada, Hopper, and newer GPUs when throughput is the goal and your runtime has the right kernels. FP8 usually beats int4 for high-concurrency serving because it avoids some weight-only dequantization overhead.</p>
-      </div>
-      <div class="decision">
-        <div><span class="badge">Experiments</span></div>
-        <p>Use bitsandbytes for fast local experiments and QLoRA-style fine-tuning. It is popular and easy, but it is runtime quantization rather than a clean vLLM production checkpoint export.</p>
-      </div>
-      <div class="decision">
-        <div><span class="badge">Alternative</span></div>
-        <p>Use GPTQModel when you want a current GPTQ/AWQ toolkit outside the `llm-compressor` workflow. Avoid starting new work on AutoAWQ or AutoGPTQ because their upstream repos now point users elsewhere.</p>
-      </div>
-      <div class="decision">
-        <div><span class="badge">Local</span></div>
-        <p>Use GGUF through llama.cpp, Ollama, or MLX-LM for CPU and Apple Silicon. The planner reports RAM or unified-memory targets for this path instead of server GPU recommendations.</p>
-      </div>
-    </section>
+  <div class="results" aria-live="polite">
+    <div><span>Weights</span><strong id="weights"></strong></div>
+    <div><span>KV cache</span><strong id="cache"></strong></div>
+    <div><span>Engine, allowance</span><strong id="engine"></strong></div>
+    <div><span>Safety buffer</span><strong id="buffer"></strong></div>
+    <div class="total"><span>Total</span><strong id="total"></strong></div>
+    <div class="total"><span>Smallest GPU in the list</span><strong id="gpu"></strong></div>
+  </div>
+  <p id="room"></p>
 
-    <section>
-      <h2>Interactive Memory and Instance Selector</h2>
-      <p>Use this for first-pass sizing. It estimates model weights, KV cache, runtime overhead, and a safety buffer. Real deployments still need vLLM or TensorRT-LLM load tests with the target prompt distribution.</p>
-      <div class="form-grid">
-        <div>
-          <label for="params">Parameters, billions</label>
-          <input id="params" type="number" min="0.1" step="0.1" value="7">
-        </div>
-        <div>
-          <label for="scheme">Quantization scheme</label>
-          <select id="scheme">
-            <option value="bf16">BF16/FP16 baseline</option>
-            <option value="w8a16">W8A16</option>
-            <option value="w4a16" selected>W4A16 GPTQ/AWQ</option>
-            <option value="w8a8-int8">W8A8 INT8</option>
-            <option value="fp8-dynamic">W8A8 FP8 dynamic</option>
-            <option value="w4afp8">W4A(FP8)</option>
-            <option value="nvfp4-mxfp4">NVFP4/MXFP4</option>
-            <option value="bnb-nf4">bitsandbytes NF4</option>
-            <option value="gguf-q4">GGUF Q4</option>
-          </select>
-        </div>
-        <div>
-          <label for="layers">Decoder layers</label>
-          <input id="layers" type="number" min="1" step="1" value="32">
-        </div>
-        <div>
-          <label for="hidden">Hidden size</label>
-          <input id="hidden" type="number" min="128" step="128" value="4096">
-        </div>
-        <div>
-          <label for="context">Context tokens</label>
-          <input id="context" type="number" min="1" step="128" value="4096">
-        </div>
-        <div>
-          <label for="concurrency">Concurrent sequences</label>
-          <input id="concurrency" type="number" min="1" step="1" value="4">
-        </div>
-        <div>
-          <label for="kvbits">KV cache bits</label>
-          <select id="kvbits">
-            <option value="16" selected>16-bit KV</option>
-            <option value="8">8-bit KV</option>
-            <option value="4">4-bit KV</option>
-          </select>
-        </div>
-        <div>
-          <label for="kvratio">KV head ratio</label>
-          <input id="kvratio" type="number" min="0.1" max="1" step="0.05" value="1">
-        </div>
-      </div>
-      <div class="result">
-        <div class="metric"><span>Weights</span><strong id="weights">0 GiB</strong></div>
-        <div class="metric"><span>KV cache</span><strong id="kv">0 GiB</strong></div>
-        <div class="metric"><span>Total target</span><strong id="total">0 GiB</strong></div>
-        <div class="metric"><span>Smallest target</span><strong id="gpu">-</strong></div>
-      </div>
-      <p id="compat" class="warn"></p>
-    </section>
+  <p>
+    <strong>Compressed weights:</strong> the recipes change the linear layers. The embeddings, the
+    output layer and the norms keep 16 bits. In Qwen3-8B the linear layers hold 84.8% of the parameters.
+  </p>
+  <p>
+    <strong>KV ratio:</strong> <code>num_key_value_heads</code> × <code>head_dim</code> /
+    <code>hidden_size</code>. It is 0.25 for Qwen3-8B.
+  </p>
 
-    <section>
-      <h2>Algorithm Matrix</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Algorithm</th>
-            <th>Package</th>
-            <th>Best use</th>
-            <th>Tradeoff</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>RTN W8A16</td>
-            <td>`llm-compressor` `QuantizationModifier`</td>
-            <td>Fast baseline, little setup, low risk.</td>
-            <td>Lower compression and usually lower quality recovery than GPTQ or AWQ.</td>
-          </tr>
-          <tr>
-            <td>GPTQ W4A16</td>
-            <td>`llm-compressor` `GPTQModifier`, GPTQModel</td>
-            <td>Production int4 weight-only checkpoints when VRAM is the constraint.</td>
-            <td>Needs calibration data and extra compression-time GPU memory for hessian matrices.</td>
-          </tr>
-          <tr>
-            <td>AWQ W4A16</td>
-            <td>`llm-compressor` `AWQModifier` plus `QuantizationModifier`</td>
-            <td>Int4 weight-only deployment, often strong for instruction-tuned and multimodal models.</td>
-            <td>Model family mappings matter. Validate before rollout.</td>
-          </tr>
-          <tr>
-            <td>SmoothQuant W8A8</td>
-            <td>`llm-compressor`</td>
-            <td>Activation quantization with outlier smoothing on broad GPU support.</td>
-            <td>More moving parts than weight-only quantization.</td>
-          </tr>
-          <tr>
-            <td>Dynamic FP8</td>
-            <td>`llm-compressor`, NVIDIA ModelOpt</td>
-            <td>High-throughput serving on Ada, Hopper, and newer GPUs.</td>
-            <td>Hardware and runtime kernel support decide whether it is available.</td>
-          </tr>
-          <tr>
-            <td>KV cache quantization</td>
-            <td>vLLM, selected compressed checkpoints</td>
-            <td>Long-context and high-concurrency serving where cache memory dominates.</td>
-            <td>Can affect quality. Test retrieval and long-context tasks.</td>
-          </tr>
-          <tr>
-            <td>AutoRound W4A16</td>
-            <td>AutoRound, selected integrations</td>
-            <td>Learned rounding experiments against GPTQ/AWQ baselines.</td>
-            <td>Recipe stub only in this repo; use upstream tooling for execution.</td>
-          </tr>
-          <tr>
-            <td>NVFP4/MXFP4</td>
-            <td>NVIDIA ModelOpt, Blackwell-class runtimes</td>
-            <td>Newest hardware-specific low-precision experiments.</td>
-            <td>Recipe stub only unless your exact hardware and runtime support the format.</td>
-          </tr>
-          <tr>
-            <td>SVDQuant / Nunchaku</td>
-            <td>SVDQuant, Nunchaku</td>
-            <td>Image-model and diffusion compression outside text LLM serving.</td>
-            <td>Roadmap stub only; validate image quality in a separate workflow.</td>
-          </tr>
-          <tr>
-            <td>bitsandbytes LLM.int8 / NF4</td>
-            <td>Transformers + bitsandbytes + PEFT</td>
-            <td>Experiments, local inference, and QLoRA fine-tuning.</td>
-            <td>Less suitable as a vLLM compressed checkpoint publishing path.</td>
-          </tr>
-          <tr>
-            <td>GGUF K-quants</td>
-            <td>llama.cpp, Ollama, MLX-LM</td>
-            <td>CPU, Apple Silicon, desktop, and edge deployments.</td>
-            <td>Different runtime ecosystem from vLLM server GPU deployment.</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+  <h2>The three recipes of this repository</h2>
+  <div class="table">
+    <table>
+      <thead><tr><th>Recipe</th><th>Weights</th><th>Use it when</th><th>Good to know</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>gptq-w4a16</code></td><td>4 bits</td><td>The model does not fit on the GPU.</td>
+          <td>Needs text like your real prompts to calibrate the weights.</td>
+        </tr>
+        <tr>
+          <td><code>fp8-dynamic</code></td><td>8 bits</td><td>You want more tokens per second.</td>
+          <td>Needs an Ada, Hopper or newer GPU, for example an L4, an RTX 4090 or an H100.</td>
+        </tr>
+        <tr>
+          <td><code>rtn-w8a16</code></td><td>8 bits</td><td>You want a quick first try, or the GPU is older.</td>
+          <td>Rounds each weight to the nearest value. Needs no text.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <pre><code>uv run python demo.py plan --model-preset qwen3-8b --goal fit-memory --hardware ampere
+uv run python demo.py quantize --algorithm gptq-w4a16 --model Qwen/Qwen3-8B
+uv run python demo.py quality-eval \
+  --base-model Qwen/Qwen3-8B --compressed-model outputs/Qwen3-8B-W4A16</code></pre>
 
-    <section>
-      <h2>Package Choice</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Package</th>
-            <th>Choose it when</th>
-            <th>Do not choose it when</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>`llm-compressor`</td>
-            <td>You want a production checkpoint for vLLM, compressed-tensors metadata, GPTQ/AWQ/FP8, and an auditable offline compression workflow.</td>
-            <td>You only need quick local runtime quantization or Apple/CPU edge deployment.</td>
-          </tr>
-          <tr>
-            <td>bitsandbytes</td>
-            <td>You want simple `Transformers` runtime loading, LLM.int8, NF4, or QLoRA fine-tuning.</td>
-            <td>You need a portable vLLM artifact with an offline compression audit trail.</td>
-          </tr>
-          <tr>
-            <td>GPTQModel</td>
-            <td>You want a current alternative for GPTQ/AWQ across Transformers, Optimum, PEFT, vLLM, and SGLang.</td>
-            <td>You are already committed to the vLLM project's `llm-compressor` flow.</td>
-          </tr>
-          <tr>
-            <td>llama.cpp / GGUF</td>
-            <td>You deploy on CPU, Apple Silicon, mobile, desktop, or edge runtimes.</td>
-            <td>You need high-concurrency vLLM serving with continuous batching.</td>
-          </tr>
-          <tr>
-            <td>TensorRT-LLM / NVIDIA ModelOpt</td>
-            <td>You are standardizing on NVIDIA's deployment stack and can tune per GPU generation.</td>
-            <td>You need the simpler open vLLM path or non-NVIDIA portability.</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+  <h2>What this repository does not run</h2>
+  <div class="table">
+    <table>
+      <thead><tr><th>Method</th><th>Tool</th><th>Look at it when</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>AWQ, 4-bit weights</td>
+          <td><a href="https://docs.vllm.ai/projects/llm-compressor/en/latest/examples/awq/">LLM Compressor</a></td>
+          <td>GPTQ loses too much quality on your model.</td>
+        </tr>
+        <tr>
+          <td>GPTQ and AWQ outside vLLM</td>
+          <td><a href="https://github.com/ModelCloud/GPTQModel">GPTQModel</a></td>
+          <td>You used AutoGPTQ or AutoAWQ before. Both repositories are archived.</td>
+        </tr>
+        <tr>
+          <td>AutoRound, 4-bit weights</td>
+          <td><a href="https://github.com/intel/auto-round">AutoRound</a></td>
+          <td>You want to compare another way of rounding with GPTQ.</td>
+        </tr>
+        <tr>
+          <td>LLM.int8 and NF4</td>
+          <td><a href="https://huggingface.co/docs/transformers/en/quantization/bitsandbytes">bitsandbytes</a></td>
+          <td>You fine-tune with QLoRA or try something in Transformers. It converts the weights while loading.</td>
+        </tr>
+        <tr>
+          <td>GGUF</td>
+          <td><a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a></td>
+          <td>You run the model on a CPU or on Apple Silicon.</td>
+        </tr>
+        <tr>
+          <td>NVFP4 and MXFP4</td>
+          <td><a href="https://docs.vllm.ai/projects/llm-compressor/en/latest/guides/compression_schemes/">LLM Compressor</a></td>
+          <td>You have a Blackwell GPU.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    More: <a href="https://docs.vllm.ai/en/latest/features/quantization/">formats that vLLM reads</a>,
+    <a href="https://docs.vllm.ai/projects/llm-compressor/en/latest/guides/memory/">memory for the compression job</a>,
+    <a href="https://slavadubrov.com/blog/2026/07/05/model-quantization-in-2026-from-foundations-to-production-serving/">the article about quantization</a>.
+  </p>
 
-    <section>
-      <h2>Hardware and Memory Rules</h2>
-      <div class="grid cols-3">
-        <div class="callout"><strong>Weights</strong><br>1B fp16/bf16 parameters are roughly 2 GB before overhead. W4A16 only quantizes selected weights, so the real model reduction is less than the theoretical 4x.</div>
-        <div class="callout"><strong>KV cache</strong><br>KV memory scales with layers, hidden dimension, context length, concurrency, and KV precision. Long context can erase the savings from weight quantization.</div>
-        <div class="callout"><strong>Compression job</strong><br>Serving fit and compression fit are different. GPTQ needs auxiliary memory during calibration; `llm-compressor` text decoding flows commonly onload one layer at a time.</div>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>GPU class</th>
-            <th>Memory</th>
-            <th>Use with</th>
-            <th>Notes</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr><td>T4</td><td>16 GB</td><td>INT8, small models, experiments</td><td>Tight for modern long-context serving.</td></tr>
-          <tr><td>L4 / A10G / RTX 4090</td><td>24 GB</td><td>7B W4A16, small FP8 on L4/4090</td><td>A10G is Ampere and does not provide the same FP8 path as Ada/Hopper.</td></tr>
-          <tr><td>L40S</td><td>48 GB</td><td>7B/13B with more context headroom</td><td>Ada-class FP8-capable server GPU.</td></tr>
-          <tr><td>A100</td><td>40/80 GB</td><td>W4A16, W8A16, tensor-parallel serving</td><td>Strong Ampere default, but no native Hopper FP8 tensor-core path.</td></tr>
-          <tr><td>H100 / H200</td><td>80/141 GB</td><td>FP8 throughput, long context</td><td>Best mainstream target for W8A8 FP8 serving.</td></tr>
-          <tr><td>B200</td><td>180 GB</td><td>FP4/NVFP4/MXFP4 exploration</td><td>Use only when the exact software stack supports the format.</td></tr>
-        </tbody>
-      </table>
-    </section>
-
-    <section>
-      <h2>Recommended Workflow</h2>
-      <div class="flow">
-        <div><strong>1. Baseline</strong><p>Run bf16/fp16 generation and task evals. Save latency, throughput, memory, and quality numbers.</p></div>
-        <div><strong>2. Compress</strong><p>Start with GPTQ W4A16 for fit or FP8 dynamic for throughput on modern GPUs.</p></div>
-        <div><strong>3. Validate</strong><p>Compare generation samples, perplexity, task metrics, and long-context behavior.</p></div>
-        <div><strong>4. Serve</strong><p>Load in vLLM or the target runtime with the real context and concurrency profile.</p></div>
-        <div><strong>5. Decide</strong><p>Keep the smallest format that preserves quality and meets latency, throughput, and cost goals.</p></div>
-      </div>
-      <h3>GPTQ compression command</h3>
-      <pre><code>uv run python demo.py quantize \
-  --algorithm gptq-w4a16 \
-  --model Qwen/Qwen3-0.6B \
-  --output-dir outputs/Qwen3-0.6B-W4A16 \
-  --dataset wikitext \
-  --dataset-config-name wikitext-2-raw-v1 \
-  --num-calibration-samples 256 \
-  --max-seq-length 4096</code></pre>
-      <h3>Planner command</h3>
-      <pre><code>uv run python demo.py plan --params-b 7 --goal fit-memory --hardware ampere --context 4096 --concurrency 4</code></pre>
-      <h3>Quality evaluation command</h3>
-      <pre><code>uv run python demo.py quality-eval \
-  --base-model Qwen/Qwen3-0.6B \
-  --compressed-model outputs/Qwen3-0.6B-W4A16 \
-  --mode all \
-  --lm-eval-task hellaswag \
-  --output-json reports/qwen3-0.6b-w4a16-quality.json</code></pre>
-      <table>
-        <thead>
-          <tr>
-            <th>Quality check</th>
-            <th>What it catches</th>
-            <th>Implemented by</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr><td>Generation comparison</td><td>Obvious instruction-following or fluency regressions.</td><td>`quality-eval --mode generation`</td></tr>
-          <tr><td>Perplexity comparison</td><td>Language-modeling loss increase after compression.</td><td>`quality-eval --mode perplexity`</td></tr>
-          <tr><td>Task metrics</td><td>Benchmark accuracy deltas such as HellaSwag.</td><td>`quality-eval --mode lm-eval --lm-eval-task hellaswag`</td></tr>
-          <tr><td>Long-context probe</td><td>Context/KV-cache regressions that short prompts miss.</td><td>`quality-eval --mode long-context`</td></tr>
-        </tbody>
-      </table>
-    </section>
-
-    <section>
-      <h2>Sources</h2>
-      <ul class="sources">
-        <li><a href="https://docs.vllm.ai/projects/llm-compressor/en/latest/">LLM Compressor documentation</a></li>
-        <li><a href="https://docs.vllm.ai/projects/llm-compressor/en/latest/guides/memory/">LLM Compressor memory requirements</a></li>
-        <li><a href="https://docs.vllm.ai/projects/llm-compressor/en/latest/examples/awq/">LLM Compressor AWQ example</a></li>
-        <li><a href="https://docs.vllm.ai/projects/llm-compressor/en/latest/examples/quantization_w8a8_fp8/">LLM Compressor FP8 example</a></li>
-        <li><a href="https://docs.vllm.ai/en/latest/features/quantization/">vLLM quantization documentation</a></li>
-        <li><a href="https://huggingface.co/docs/transformers/en/quantization/overview">Transformers quantization overview</a></li>
-        <li><a href="https://huggingface.co/docs/transformers/en/quantization/bitsandbytes">Transformers bitsandbytes documentation</a></li>
-        <li><a href="https://github.com/casper-hansen/AutoAWQ">AutoAWQ repository notice</a></li>
-        <li><a href="https://github.com/AutoGPTQ/AutoGPTQ">AutoGPTQ repository notice</a></li>
-        <li><a href="https://github.com/ModelCloud/GPTQModel">GPTQModel repository</a></li>
-      </ul>
-    </section>
-  </main>
-
+  <!-- tests/test_docs.py compares this data with compression_demo/catalog.py. -->
+  <script type="application/json" id="catalog">
+    {
+      "schemes": [
+        { "key": "bf16", "label": "16-bit weights, not compressed", "bits": 16, "capability": 7.0 },
+        { "key": "w8a16", "label": "W8A16 weight-only", "bits": 8, "capability": 8.0 },
+        { "key": "w4a16", "label": "W4A16 weight-only", "bits": 4, "capability": 8.0 },
+        { "key": "fp8-dynamic", "label": "W8A8 FP8 dynamic", "bits": 8, "capability": 8.9 }
+      ],
+      "gpus": [
+        { "name": "NVIDIA T4 16GB", "gib": 16, "capability": 7.5 },
+        { "name": "NVIDIA L4 24GB", "gib": 24, "capability": 8.9 },
+        { "name": "NVIDIA A10G 24GB", "gib": 24, "capability": 8.6 },
+        { "name": "RTX 4090 24GB", "gib": 24, "capability": 8.9 },
+        { "name": "NVIDIA A100 40GB", "gib": 40, "capability": 8.0 },
+        { "name": "NVIDIA L40S 48GB", "gib": 48, "capability": 8.9 },
+        { "name": "NVIDIA A100 80GB", "gib": 80, "capability": 8.0 },
+        { "name": "NVIDIA H100 80GB", "gib": 80, "capability": 9.0 },
+        { "name": "NVIDIA H200 141GB", "gib": 141, "capability": 9.0 },
+        { "name": "NVIDIA B200 180GB", "gib": 180, "capability": 10.0 }
+      ]
+    }
+  </script>
   <script>
-    const schemes = {
-      "bf16": { bits: 16, fraction: 0.0, cc: 7.0, label: "BF16/FP16 baseline" },
-      "w8a16": { bits: 8, fraction: 0.90, cc: 8.0, label: "W8A16" },
-      "w4a16": { bits: 4, fraction: 0.88, cc: 8.0, label: "W4A16" },
-      "w8a8-int8": { bits: 8, fraction: 0.92, cc: 7.5, label: "W8A8 INT8" },
-      "fp8-dynamic": { bits: 8, fraction: 0.95, cc: 8.9, label: "W8A8 FP8 dynamic" },
-      "w4afp8": { bits: 4, fraction: 0.92, cc: 8.9, label: "W4A(FP8)" },
-      "nvfp4-mxfp4": { bits: 4, fraction: 0.95, cc: 10.0, label: "NVFP4/MXFP4" },
-      "bnb-nf4": { bits: 4, fraction: 0.90, cc: 6.0, label: "bitsandbytes NF4" },
-      "gguf-q4": { bits: 4.5, fraction: 0.95, cc: 0.0, label: "GGUF Q4" }
-    };
-    const gpus = [
-      { name: "T4 16GB", mem: 16, cc: 7.5 },
-      { name: "L4 24GB", mem: 24, cc: 8.9 },
-      { name: "A10G 24GB", mem: 24, cc: 8.6 },
-      { name: "RTX 4090 24GB", mem: 24, cc: 8.9 },
-      { name: "L40S 48GB", mem: 48, cc: 8.9 },
-      { name: "A100 40GB", mem: 40, cc: 8.0 },
-      { name: "A100 80GB", mem: 80, cc: 8.0 },
-      { name: "H100 80GB", mem: 80, cc: 9.0 },
-      { name: "H200 141GB", mem: 141, cc: 9.0 },
-      { name: "B200 180GB", mem: 180, cc: 10.0 }
-    ];
-    const ids = ["params", "scheme", "layers", "hidden", "context", "concurrency", "kvbits", "kvratio"];
-    for (const id of ids) {
-      document.getElementById(id).addEventListener("input", calculate);
-      document.getElementById(id).addEventListener("change", calculate);
+    const GIB = 1024 ** 3;
+    const field = (id) => document.getElementById(id);
+    const { schemes, gpus } = JSON.parse(field("catalog").textContent);
+
+    for (const { key, label } of schemes) field("scheme").add(new Option(label, key));
+    field("scheme").value = "w4a16";
+
+    // The same formula as estimate_serving_memory() in compression_demo/planner.py.
+    function estimate(concurrency) {
+      const value = (id) => Number(field(id).value);
+      const scheme = schemes.find(({ key }) => key === field("scheme").value);
+      const share = value("share") / 100;
+      const bits = scheme.bits * share + 16 * (1 - share);
+      const weights = (value("params") * 1e9 * bits) / 8 / GIB;
+      const numbers = 2 * value("layers") * value("hidden") * value("kvratio") * value("context") * concurrency;
+      const cache = (numbers * value("kvbits")) / 8 / GIB;
+      const engine = Math.max(2, 0.15 * weights);
+      const buffer = Math.max(1, 0.1 * (weights + cache + engine));
+      return { scheme, weights, cache, engine, buffer, total: weights + cache + engine + buffer };
     }
-    function gib(value) {
-      return `${value.toFixed(2)} GiB`;
-    }
-    function calculate() {
-      const params = Number(document.getElementById("params").value);
-      const scheme = schemes[document.getElementById("scheme").value];
-      const layers = Number(document.getElementById("layers").value);
-      const hidden = Number(document.getElementById("hidden").value);
-      const context = Number(document.getElementById("context").value);
-      const concurrency = Number(document.getElementById("concurrency").value);
-      const kvbits = Number(document.getElementById("kvbits").value);
-      const kvratio = Number(document.getElementById("kvratio").value);
-      const effectiveBits = scheme.bits * scheme.fraction + 16 * (1 - scheme.fraction);
-      const weights = params * 1_000_000_000 * (effectiveBits / 8) / (1024 ** 3);
-      const kv = 2 * layers * hidden * kvratio * context * concurrency * (kvbits / 8) / (1024 ** 3);
-      const overhead = Math.max(2, weights * 0.15);
-      const subtotal = weights + kv + overhead;
-      const total = subtotal + Math.max(1, subtotal * 0.10);
-      const candidates = gpus
-        .filter(gpu => gpu.cc >= scheme.cc && gpu.mem >= total)
-        .sort((a, b) => a.mem - b.mem || a.cc - b.cc);
-      document.getElementById("weights").textContent = gib(weights);
-      document.getElementById("kv").textContent = gib(kv);
-      document.getElementById("total").textContent = gib(total);
-      const gpuEl = document.getElementById("gpu");
-      const compatEl = document.getElementById("compat");
-      if (scheme.label === "GGUF Q4") {
-        const ramTarget = Math.max(8, total * 1.2);
-        gpuEl.textContent = `${ramTarget.toFixed(1)} GiB RAM`;
-        gpuEl.className = "ok";
-        compatEl.textContent = "GGUF is a local CPU or Apple Silicon path. Use llama.cpp, Ollama, or MLX-LM rather than server GPU recommendations.";
-        compatEl.className = "ok";
+
+    function show() {
+      const result = estimate(Number(field("concurrency").value));
+      for (const id of ["weights", "cache", "engine", "buffer", "total"]) {
+        field(id).textContent = `${result[id].toFixed(2)} GiB`;
+      }
+      const usable = gpus.filter(({ capability }) => capability >= result.scheme.capability);
+      const gpu = usable.find(({ gib }) => gib >= result.total);
+      field("gpu").textContent = gpu ? gpu.name : "none";
+      field("gpu").className = gpu ? "" : "none";
+      if (!gpu) {
+        field("room").textContent = "No single GPU of the list has this memory. Split the model over several GPUs, or lower the tokens and requests.";
         return;
       }
-      if (candidates.length > 0) {
-        const best = candidates[0];
-        gpuEl.textContent = best.name;
-        gpuEl.className = "ok";
-        compatEl.textContent = `${scheme.label} needs compute capability ${scheme.cc.toFixed(1)} or newer. ${best.name} leaves ${(best.mem - total).toFixed(1)} GiB headroom in this estimate.`;
-        compatEl.className = "ok";
-      } else {
-        const capable = gpus.filter(gpu => gpu.cc >= scheme.cc).sort((a, b) => b.mem - a.mem)[0];
-        gpuEl.textContent = capable ? `Shard beyond ${capable.name}` : "No listed GPU";
-        gpuEl.className = "bad";
-        compatEl.textContent = capable
-          ? `No single listed GPU fits ${gib(total)}. Serving may require tensor parallelism or lower context/concurrency. Offline compression does not shard the same way.`
-          : `No listed GPU satisfies compute capability ${scheme.cc.toFixed(1)}.`;
-        compatEl.className = "bad";
-      }
+      let requests = 1;
+      while (estimate(requests + 1).total <= gpu.gib) requests += 1;
+      field("room").textContent = `The ${gpu.name} holds ${requests} such requests at the same time.`;
     }
-    calculate();
+
+    document.querySelector(".fields").addEventListener("input", show);
+    show();
   </script>
 </body>
 </html>
