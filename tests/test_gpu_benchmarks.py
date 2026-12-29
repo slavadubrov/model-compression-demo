@@ -1,284 +1,193 @@
 from __future__ import annotations
 
-import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 
+from compression_demo import cli
+from compression_demo import gpu_benchmarks as bench
 from compression_demo.gpu_benchmarks import (
     GPUBenchmarkRun,
-    _parse_nvidia_smi_used_memory_gib,
-    _parse_vllm_model_memory_from_lines,
     build_gpu_benchmark_plan,
     format_gpu_benchmark_plan,
     summarize_gpu_benchmark_results,
-    validate_gpu_benchmark_numbers,
-    write_gpu_benchmark_report,
 )
+from compression_demo.gpu_report import write_gpu_benchmark_report
+
+SETTINGS = {
+    "models": ("Qwen/Qwen3-8B",),
+    "variants": ("bf16", "fp8-dynamic", "fp8-dynamic-kv"),
+    "kernels": ("sdpa", "vllm"),
+    "prompts": ("hello",),
+    "max_new_tokens": 8,
+    "warmup_runs": 1,
+    "repeat_runs": 2,
+    "output_json": "outputs/out.json",
+    "report_html": "outputs/out.html",
+}
+
+# It accepts the options of vLLM, writes the log line with the size, and answers two requests.
+STAND_IN_SERVER = """
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+if "broken" in sys.argv:
+    print("CUDA out of memory")
+    raise SystemExit(3)
+
+class Handler(BaseHTTPRequestHandler):
+    def answer(self, body):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def do_GET(self):
+        self.answer({})
+
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        tokens = len(asked["prompt"]) * asked["max_tokens"]
+        text = " ".join(sys.argv[1:])
+        usage = {"prompt_tokens": 23, "completion_tokens": tokens}
+        self.answer({"usage": usage, "choices": [{"text": text}]})
+
+print("INFO gpu_model_runner.py:5188] Model loading took 8.80 GiB memory and 7s", flush=True)
+port = int(sys.argv[sys.argv.index("--port") + 1])
+HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
 
 
-def test_gpu_benchmark_plan_formats_without_heavy_imports() -> None:
-    plan = build_gpu_benchmark_plan(
-        models=("Qwen/Qwen3-8B",),
-        variants=("bf16", "fp8-dynamic"),
-        kernels=("sdpa", "eager"),
-        prompts=("hello",),
-        max_new_tokens=8,
+@pytest.fixture
+def stand_in_vllm(tmp_path, monkeypatch):
+    """Replace vLLM by a small server, and PyTorch by a module that sees a GPU."""
+    package = tmp_path / "vllm" / "entrypoints" / "openai"
+    package.mkdir(parents=True)
+    (package / "api_server.py").write_text(STAND_IN_SERVER)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    cuda = SimpleNamespace(
+        is_available=lambda: True,
+        current_device=lambda: 0,
+        empty_cache=lambda: None,
+        reset_peak_memory_stats=lambda: None,
+    )
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    memory = iter([1.0, 20.0, 22.0, 23.0, 22.5])
+    monkeypatch.setattr(bench, "_nvidia_smi_used_memory_gib", lambda device: next(memory))
+
+
+def run_with_stand_in(model: str, variant: str) -> GPUBenchmarkRun:
+    return bench.run_single_gpu_benchmark(
+        model_name=model,
+        variant=variant,
+        kernel="vllm",
+        prompts=("one", "two"),
+        max_new_tokens=32,
         warmup_runs=1,
         repeat_runs=2,
-        output_json="reports/out.json",
-        report_html="reports/out.html",
     )
 
-    formatted = format_gpu_benchmark_plan(plan)
 
-    assert plan["total_runs"] == 2
-    assert "Qwen/Qwen3-8B" in formatted
-    assert "bf16, fp8-dynamic" in formatted
-    assert "downloads models" in formatted
+def test_vllm_run_measures_speed_and_memory(stand_in_vllm) -> None:
+    run = run_with_stand_in("Qwen/Qwen3-8B", "fp8-dynamic-kv")
 
-
-def test_gpu_benchmark_plan_routes_fp8_to_vllm_only() -> None:
-    plan = build_gpu_benchmark_plan(
-        models=("Qwen/Qwen2.5-7B-Instruct",),
-        variants=("bf16", "fp8-dynamic", "fp8-dynamic-kv"),
-        kernels=("sdpa", "vllm"),
-        prompts=("hello",),
-        max_new_tokens=8,
-        warmup_runs=1,
-        repeat_runs=1,
-        output_json="reports/out.json",
-        report_html="reports/out.html",
-        vllm_max_model_len=2048,
-        vllm_gpu_memory_utilization=0.8,
-    )
-
-    formatted = format_gpu_benchmark_plan(plan)
-
-    assert plan["total_runs"] == 4
-    assert len(plan["skipped_runs"]) == 2
-    assert any(item["variant"] == "fp8-dynamic" for item in plan["skipped_runs"])
-    assert "vLLM max len:2048" in formatted
-    assert "Skipped:      2" in formatted
+    assert run.status == "ok", run.error
+    assert run.model_memory_gib == 8.80
+    assert run.gpu_memory_delta_gib == 22.0
+    assert (run.input_tokens, run.generated_tokens) == (23, 64)
+    assert run.generated_tokens_per_second and run.generated_tokens_per_second > 0
+    options = run.response_preview or ""
+    assert "--quantization=fp8_per_block --kv-cache-dtype=fp8" in options
+    assert "--revision b968826d9c46dd6066d109eabc6255188de91218" in options
 
 
-def test_gpu_benchmark_summary_picks_fastest_and_compressed() -> None:
-    runs = [
-        GPUBenchmarkRun(
-            model="model-a",
-            variant="bf16",
-            variant_label="BF16 baseline",
-            kernel="sdpa",
-            kernel_label="PyTorch SDPA default",
-            status="ok",
-            generated_tokens_per_second=10,
-            peak_allocated_gib=4,
-            model_memory_gib=2,
-            compression_ratio_vs_bf16=1,
-        ),
-        GPUBenchmarkRun(
-            model="model-a",
-            variant="fp8-dynamic",
-            variant_label="FP8 dynamic",
-            kernel="vllm",
-            kernel_label="vLLM",
-            status="ok",
-            generated_tokens_per_second=12,
-            peak_allocated_gib=2,
-            model_memory_gib=0.6,
-            compression_ratio_vs_bf16=3.3,
-        ),
-    ]
+def test_a_server_that_stops_is_reported_with_its_log(stand_in_vllm, tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "broken").mkdir()
 
-    summary = summarize_gpu_benchmark_results(runs)
+    run = run_with_stand_in("broken", "bf16")
 
-    assert summary["ok_runs"] == 2
-    assert summary["fastest"]["variant"] == "fp8-dynamic"
-    assert summary["lowest_memory"]["variant"] == "fp8-dynamic"
-    assert summary["lowest_memory"]["memory_basis_gib"] == 0.6
-    assert summary["best_compression"]["compression_ratio_vs_bf16"] == 3.3
+    assert run.status == "failed"
+    assert "exit code 3" in (run.error or "")
+    assert "CUDA out of memory" in (run.error or "")
 
 
-def test_gpu_benchmark_report_writes_html(tmp_path) -> None:
-    payload = {
-        "environment": {
-            "created_at": "2026-06-28T00:00:00+00:00",
-            "torch": {
-                "device_name": "RTX 4090",
-                "compute_capability": "8.9",
-                "version": "test",
-                "cuda_version": "test",
-            },
-        },
-        "config": {"output_json": "out.json", "report_html": "out.html"},
-        "summary": {
-            "ok_runs": 2,
-            "skipped_runs": 0,
-            "failed_runs": 0,
-            "fastest": {
-                "model": "Qwen/Qwen3.5-9B",
-                "variant": "fp8-dynamic",
-                "kernel": "vllm",
-                "generated_tokens_per_second": 18.0,
-            },
-            "lowest_memory": {
-                "model": "Qwen/Qwen3.5-9B",
-                "variant": "fp8-dynamic",
-                "kernel": "vllm",
-                "model_memory_gib": 8.9,
-                "memory_basis_gib": 8.9,
-            },
-            "best_compression": {
-                "model": "Qwen/Qwen3.5-9B",
-                "variant": "fp8-dynamic",
-                "kernel": "vllm",
-                "compression_ratio_vs_bf16": 1.8,
-            },
-        },
-        "runs": [
-            {
-                "model": "Qwen/Qwen3.5-9B",
-                "variant": "bf16",
-                "kernel": "vllm",
-                "status": "ok",
-                "generated_tokens_per_second": 10.0,
-                "peak_allocated_gib": None,
-                "peak_reserved_gib": None,
-                "model_memory_gib": 16.0,
-                "gpu_memory_delta_gib": 23.0,
-                "compression_ratio_vs_bf16": 1.0,
-                "error": None,
-            },
-            {
-                "model": "Qwen/Qwen3.5-9B",
-                "variant": "fp8-dynamic",
-                "kernel": "vllm",
-                "status": "ok",
-                "generated_tokens_per_second": 18.0,
-                "peak_allocated_gib": None,
-                "peak_reserved_gib": None,
-                "model_memory_gib": 8.9,
-                "gpu_memory_delta_gib": 22.9,
-                "compression_ratio_vs_bf16": 1.8,
-                "error": None,
-            },
-        ],
-    }
-    report = tmp_path / "report.html"
-
-    write_gpu_benchmark_report(payload, str(report))
-
-    html = report.read_text(encoding="utf-8")
-    assert "GPU Compression Benchmark Report" in html
-    assert "Conclusions" in html
-    assert "Best FP8 throughput comparison" in html
-    assert "nvidia-smi used-memory delta" in html
-    assert "Generation Throughput" in html
-    assert "Model Memory Footprint" in html
-    assert "Total GPU Memory Delta" in html
-    assert "GPU Delta GiB" in html
-    assert "Compression Ratio vs BF16 Memory Footprint" in html
-    assert "No successful measurements." not in html
-    assert "Qwen3.5-9B" in html
-
-
-def test_cli_gpu_benchmark_can_be_monkeypatched(tmp_path, monkeypatch) -> None:
-    from compression_demo import cli
-
-    def fake_run_gpu_benchmarks(**kwargs):
-        output_json = kwargs["output_json"]
-        report_html = kwargs["report_html"]
-        payload = {
-            "environment": {},
-            "config": {
-                "output_json": output_json,
-                "report_html": report_html,
-            },
-            "summary": {
-                "ok_runs": 1,
-                "skipped_runs": 0,
-                "failed_runs": 0,
-                "fastest": None,
-                "lowest_memory": None,
-                "best_compression": None,
-            },
-            "runs": [],
-        }
-        with open(output_json, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle)
-        with open(report_html, "w", encoding="utf-8") as handle:
-            handle.write("<html></html>")
-        return payload
-
-    monkeypatch.setattr(cli, "run_gpu_benchmarks", fake_run_gpu_benchmarks)
-    output_json = tmp_path / "bench.json"
-    report_html = tmp_path / "bench.html"
-
-    code = cli.main(
-        [
-            "gpu-benchmark",
-            "--models",
-            "model-a",
-            "--variants",
-            "bf16",
-            "--kernels",
-            "sdpa",
-            "--output-json",
-            str(output_json),
-            "--report-html",
-            str(report_html),
-        ]
-    )
-
-    assert code == 0
-    assert output_json.exists()
-    assert report_html.exists()
-
-
-def test_gpu_benchmark_numbers_must_be_positive() -> None:
-    with pytest.raises(ValueError, match="repeat_runs must be a positive integer"):
-        validate_gpu_benchmark_numbers(max_new_tokens=8, warmup_runs=1, repeat_runs=0)
-
-
-def test_nvidia_smi_memory_parser_reads_mib_values() -> None:
-    assert _parse_nvidia_smi_used_memory_gib("1024\n") == 1.0
-    assert _parse_nvidia_smi_used_memory_gib("2048 MiB\n") == 2.0
-    assert _parse_nvidia_smi_used_memory_gib("not available\n") is None
-
-
-def test_vllm_model_memory_parser_reads_current_log_formats() -> None:
-    assert (
-        _parse_vllm_model_memory_from_lines(
-            ["INFO model_runner.py:320] Model loading took 1.23 GiB and 2.000000 seconds"]
-        )
-        == 1.23
-    )
-    assert (
-        _parse_vllm_model_memory_from_lines(
-            ["INFO gpu_model_runner.py:5188] Model loading took 4.56 GiB memory and 7s"]
-        )
-        == 4.56
-    )
-    assert _parse_vllm_model_memory_from_lines(["no memory line"]) is None
-
-
-def test_cleanup_stops_only_private_server_group(monkeypatch):
+def test_cleanup_stops_only_private_server_group(monkeypatch) -> None:
     import signal
     import subprocess
     from unittest.mock import Mock, call
 
-    from compression_demo import gpu_benchmarks as bench
-
-    proc = Mock(pid=456)
-    proc.wait.side_effect = [subprocess.TimeoutExpired("vllm", 10), 0]
+    process = Mock(pid=456)
+    process.wait.side_effect = [subprocess.TimeoutExpired("vllm", 10), 0]
     signals = Mock()
-    monkeypatch.setattr(bench, "os", Mock(name="posix", killpg=signals))
+    monkeypatch.setattr(bench, "os", Mock(killpg=signals))
     bench.os.name = "posix"
-    bench._stop_server(proc)
+    bench._stop_server(process)
     assert signals.call_args_list == [call(456, signal.SIGTERM), call(456, signal.SIGKILL)]
-    assert proc.wait.call_args_list == [call(timeout=10), call(timeout=5)]
+    assert process.wait.call_args_list == [call(timeout=10), call(timeout=5)]
 
 
-def test_report_escapes_all_user_text(tmp_path):
+def test_plan_runs_fp8_only_in_vllm() -> None:
+    plan = build_gpu_benchmark_plan(**SETTINGS)
+
+    assert plan["total_runs"] == 4  # bf16 twice, both FP8 variants once
+    assert [item["variant"] for item in plan["skipped_runs"]] == ["fp8-dynamic", "fp8-dynamic-kv"]
+    assert "Skipped:      2" in format_gpu_benchmark_plan(plan)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"repeat_runs": 0}, "repeat_runs must be a positive integer"),
+        ({"variants": ("int3",)}, "Unknown GPU benchmark variant"),
+        ({"vllm_gpu_memory_utilization": 1.5}, "between 0 and 1"),
+    ],
+)
+def test_wrong_settings_are_refused(change: dict, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        build_gpu_benchmark_plan(**{**SETTINGS, **change})
+
+
+def test_nvidia_smi_memory_parser_reads_mib_values() -> None:
+    assert bench._parse_nvidia_smi_used_memory_gib("1024\n") == 1.0
+    assert bench._parse_nvidia_smi_used_memory_gib("2048 MiB\n") == 2.0
+    assert bench._parse_nvidia_smi_used_memory_gib("not available\n") is None
+
+
+def example_run(variant: str, speed: float, weights: float) -> GPUBenchmarkRun:
+    return GPUBenchmarkRun(
+        model="model-a",
+        variant=variant,
+        variant_label=variant,
+        kernel="vllm",
+        kernel_label="vLLM",
+        status="ok",
+        generated_tokens_per_second=speed,
+        model_memory_gib=weights,
+        gpu_memory_delta_gib=22.0,
+    )
+
+
+def test_summary_and_report_compare_with_the_16_bit_run(tmp_path) -> None:
+    runs = bench._apply_compression_ratios(
+        [example_run("bf16", 10, 16), example_run("fp8-dynamic", 18, 8)]
+        + [example_run("fp8-dynamic-kv", 5, 8)]
+    )
+    summary = summarize_gpu_benchmark_results(runs)
+    assert summary["ok_runs"] == 3
+    assert summary["fastest"]["variant"] == "fp8-dynamic"
+    assert summary["best_compression"]["compression_ratio_vs_bf16"] == 2.0
+
+    report = tmp_path / "report.html"
+    payload = bench._result_payload(environment={}, config={}, runs=runs)
+    write_gpu_benchmark_report(payload, str(report))
+    text = report.read_text(encoding="utf-8")
+    assert "model-a / fp8-dynamic / vllm measured 1.80x the BF16" in text
+    assert "model-a / fp8-dynamic-kv / vllm measured 0.50x the BF16" in text
+    assert "No successful measurements." not in text
+
+
+def test_report_escapes_all_user_text(tmp_path) -> None:
     text = "<b>source & label</b>"
     row = {
         "model": text,
@@ -296,3 +205,13 @@ def test_report_escapes_all_user_text(tmp_path):
     report = output.read_text()
     assert text not in report
     assert "&lt;b&gt;source &amp; label&lt;/b&gt;" in report
+
+
+@pytest.mark.parametrize(("ok_runs", "expected"), [(1, 0), (0, 1)])
+def test_exit_code_tells_whether_something_was_measured(monkeypatch, ok_runs, expected) -> None:
+    summary = {"ok_runs": ok_runs, "skipped_runs": 0, "failed_runs": 1 - ok_runs}
+    config = {"output_json": "a.json", "report_html": "a.html"}
+    monkeypatch.setattr(
+        cli, "run_gpu_benchmarks", lambda **settings: {"summary": summary, "config": config}
+    )
+    assert cli.main(["gpu-benchmark"]) == expected

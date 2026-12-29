@@ -1,222 +1,146 @@
 from __future__ import annotations
 
-import io
 import json
-import pathlib
-from contextlib import redirect_stdout
 
 import pytest
 
 from compression_demo.cli import main
 
-
-def run_cli(*args: str) -> str:
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        code = main(list(args))
-    assert code == 0
-    return buf.getvalue()
+QWEN = ("--model-preset", "qwen3-8b", "--context", "4096", "--concurrency", "4")
 
 
-def assert_cli_usage_error(*args: str) -> None:
-    with pytest.raises(SystemExit) as exc_info:
+@pytest.fixture
+def run(capsys):
+    def run_command(*args: str) -> str:
+        assert main(list(args)) == 0
+        return capsys.readouterr().out
+
+    return run_command
+
+
+def test_estimate_prints_the_parts_and_the_sum(run) -> None:
+    out = run("estimate", *QWEN, "--scheme", "w4a16", "--gpu-gib", "24")
+
+    assert "Model:            Qwen3 8B" in out
+    assert "8.19 billion, 84.8% in the layers that are compressed" in out
+    assert "Weights:          5.55 GiB" in out
+    assert "Total target:     10.80 GiB" in out
+    assert "Requests in 24 GiB: 25, each with 4096 tokens" in out
+
+
+def test_estimate_as_json(run) -> None:
+    result = json.loads(run("estimate", "--params-b", "7", "--json"))
+
+    assert result["scheme_key"] == "w4a16"
+    assert result["total_gib"] > result["weight_gib"]
+    assert result["requests_that_fit"] is None
+
+
+def test_plan_chooses_a_recipe_and_gpus(run) -> None:
+    out = run("plan", *QWEN, "--goal", "fit-memory", "--hardware", "ampere")
+
+    assert "Recipe:           gptq-w4a16" in out
+    assert "To serve it:      10.80 GiB on the GPU" in out
+    assert "NVIDIA A10G 24GB (AWS g5): fits, 13.2 GiB free" in out
+    assert "Warning" not in out
+
+
+def test_plan_warns_when_the_gpu_is_too_old_for_the_recipe(run) -> None:
+    out = run("plan", *QWEN, "--hardware", "ampere", "--algorithm", "fp8-dynamic")
+
+    assert "needs compute capability 8.9 or newer, ampere has 8.0" in out
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("estimate", "--scheme", "w4a16"),  # no parameter count
+        ("estimate", "--hf-config", "does-not-exist.json"),
+        ("plan", *QWEN, "--hardware", "cpu"),
+        ("quantize", "--algorithm", "rtn-w8a16", "--calibration-file", "prompts.jsonl"),
+        ("quality-eval", "--base-model", "a", "--compressed-model", "b", "--stride", "0"),
+        ("gpu-benchmark", "--repeat-runs", "0", "--dry-run"),
+        ("benchmark-plan", "--algorithms", "awq-w4a16"),
+    ],
+)
+def test_wrong_settings_end_with_exit_code_2(args: tuple[str, ...]) -> None:
+    with pytest.raises(SystemExit) as stopped:
         main(list(args))
-    assert exc_info.value.code == 2
+    assert stopped.value.code == 2
 
 
-def test_recipe_contains_llmcompressor_gptq() -> None:
-    out = run_cli("recipe", "--algorithm", "gptq-w4a16")
-    assert "GPTQModifier" in out
-    assert "oneshot" in out
+def test_missing_packages_end_with_the_install_command(monkeypatch, capsys) -> None:
+    monkeypatch.setattr("compression_demo.packages.installed", lambda name: False)
+
+    assert main(["quantize"]) == 1
+    assert "Install them with `make install-compression`." in capsys.readouterr().err
 
 
-def test_estimate_json() -> None:
-    out = run_cli(
-        "estimate",
-        "--params-b",
-        "7",
-        "--scheme",
-        "w4a16",
-        "--json",
+@pytest.mark.parametrize(
+    ("algorithm", "folder"),
+    [
+        ("gptq-w4a16", "outputs/Qwen3-8B-W4A16"),
+        ("rtn-w8a16", "outputs/Qwen3-8B-W8A16"),
+        ("fp8-dynamic", "outputs/Qwen3-8B-FP8-Dynamic"),
+    ],
+)
+def test_all_commands_use_the_same_folder(run, algorithm: str, folder: str) -> None:
+    option = ("--algorithm", algorithm)
+
+    assert f"Output:      {folder}\n" in run("quantize", *option, "--dry-run")
+    assert folder in run("recipe", *option)
+    assert folder in run("serve-command", *option)
+    assert folder in run("benchmark-plan", "--algorithms", algorithm)
+
+
+def test_dry_run_says_which_text_calibrates_the_model(run) -> None:
+    file = "examples/representative_calibration.jsonl"
+
+    assert "Calibration: Salesforce/wikitext" in run("quantize", "--dry-run")
+    assert f"Calibration: {file}" in run("quantize", "--calibration-file", file, "--dry-run")
+    assert "Calibration: none" in run("quantize", "--algorithm", "fp8-dynamic", "--dry-run")
+
+
+def test_serve_command_has_no_quantization_option(run) -> None:
+    out = run(
+        "serve-command", "--algorithm", "fp8-dynamic", "--fp8-kv-cache", "--enable-prefix-caching"
     )
-    assert '"total_gib"' in out
-    assert '"scheme_key": "w4a16"' in out
-
-
-def test_quantize_dry_run() -> None:
-    out = run_cli("quantize", "--dry-run")
-    assert "Quantization dry run" in out
-    assert "Qwen/Qwen3-8B" in out
-    assert "outputs/Qwen3-8B-W4A16" in out
-    assert "Exact command:" in out
-
-
-def test_quantize_dry_run_uses_algorithm_specific_default_outputs() -> None:
-    cases = {
-        "gptq-w4a16": "outputs/Qwen3-8B-W4A16",
-        "rtn-w8a16": "outputs/Qwen3-8B-W8A16",
-        "fp8-dynamic": "outputs/Qwen3-8B-FP8-Dynamic",
-    }
-    for algorithm, expected_output in cases.items():
-        out = run_cli("quantize", "--algorithm", algorithm, "--dry-run")
-        assert f"Output:    {expected_output}" in out
-
-
-def test_quantize_dry_run_describes_representative_calibration_file() -> None:
-    out = run_cli(
-        "quantize",
-        "--calibration-file",
-        "examples/representative_calibration.jsonl",
-        "--dry-run",
+    assert out == (
+        ".venv-vllm/bin/vllm serve outputs/Qwen3-8B-FP8-Dynamic --host 127.0.0.1 "
+        "--max-model-len 32768 --kv-cache-dtype fp8 --enable-prefix-caching\n"
     )
-    assert "representative local file examples/representative_calibration.jsonl" in out
-    assert "--calibration-file examples/representative_calibration.jsonl" in out
 
 
-def test_quality_eval_dry_run() -> None:
-    out = run_cli(
-        "quality-eval",
-        "--base-model",
-        "base",
-        "--compressed-model",
-        "compressed",
-        "--dry-run",
+def test_benchmark_plan_compares_with_the_original(run, tmp_path) -> None:
+    output = tmp_path / "plan.json"
+    printed = json.loads(run("benchmark-plan", "--output-json", str(output)))
+
+    assert printed == json.loads(output.read_text(encoding="utf-8"))
+    original, *compressed = printed["rows"]
+    assert original["model_path"] == "Qwen/Qwen3-8B"
+    assert original["quality_eval_command"] is None
+    assert len(compressed) == 3
+    for row in compressed:
+        assert "--tokenizer Qwen/Qwen3-8B" in row["bench_command"]
+        assert "--random-input-len 1024 --random-output-len 256" in row["bench_command"]
+        assert row["model_path"] in row["quality_eval_command"]
+
+
+def test_lists_show_the_names_that_the_options_take(run) -> None:
+    assert "gptq-w4a16   4 bits" in run("list-algorithms")
+    assert "w4a16         4 bits   5.82 bits" in run("list-schemes")
+
+
+def test_compare_size(run, tmp_path) -> None:
+    for name, size in (("base", 100), ("compressed", 25)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "weights.bin").write_bytes(b"0" * size)
+
+    out = run(
+        "compare-size",
+        "--base-dir",
+        str(tmp_path / "base"),
+        "--compressed-dir",
+        str(tmp_path / "compressed"),
     )
-    assert "generation comparison" in out
-    assert "perplexity comparison" in out
-    assert "task metrics via lm_eval" in out
-    assert "long-context anchor probe" in out
-    assert "lm_eval task:     hellaswag" in out
-    assert "Max PPL delta:    5.0%" in out
-
-
-def test_plan_for_cpu_reports_local_runtime_not_gpu() -> None:
-    out = run_cli(
-        "plan",
-        "--params-b",
-        "7",
-        "--goal",
-        "fit-memory",
-        "--hardware",
-        "cpu",
-    )
-    assert "Algorithm:         Round-to-nearest W8A16" in out
-    assert "GPU memory target" in out
-
-
-def test_fp8_dynamic_recipe_saves_under_its_model_name() -> None:
-    out = run_cli("recipe", "--algorithm", "fp8-dynamic")
-    assert 'model_id = "Qwen/Qwen3-8B"' in out
-    assert "outputs/Qwen3-8B-FP8-Dynamic" in out
-    assert "Qwen3-0.6B" not in out
-
-
-def test_serve_command_for_fp8_kv_cache() -> None:
-    out = run_cli(
-        "serve-command",
-        "--algorithm",
-        "fp8-dynamic",
-        "--fp8-kv-cache",
-        "--enable-prefix-caching",
-    )
-    assert "--quantization" not in out
-    assert "--kv-cache-dtype fp8" in out
-    assert "--max-model-len 32768" in out
-    assert "--enable-prefix-caching" in out
-
-
-def test_benchmark_plan_outputs_json_shape_and_commands(tmp_path: pathlib.Path) -> None:
-    output_json = tmp_path / "benchmark-plan.json"
-    out = run_cli(
-        "benchmark-plan",
-        "--model",
-        "Qwen/Qwen3-8B",
-        "--algorithms",
-        "gptq-w4a16,rtn-w8a16,fp8-dynamic",
-        "--dataset-name",
-        "random",
-        "--num-prompts",
-        "200",
-        "--input-len",
-        "1024",
-        "--output-len",
-        "256",
-        "--output-json",
-        str(output_json),
-    )
-    payload = json.loads(out)
-    file_payload = json.loads(output_json.read_text(encoding="utf-8"))
-    assert payload == file_payload
-    assert payload["warning"].startswith("This command plan generates")
-    assert len(payload["rows"]) == 3
-    first = payload["rows"][0]
-    assert first["algorithm_key"] == "gptq-w4a16"
-    assert "vllm serve" in first["serve_command"]
-    assert "vllm bench serve" in first["bench_command"]
-    assert "quality-eval" in first["quality_eval_command"]
-
-
-def test_benchmark_plan_generates_vllm_flags_for_executable_algorithms() -> None:
-    out = run_cli(
-        "benchmark-plan",
-        "--algorithms",
-        "gptq-w4a16,rtn-w8a16,fp8-dynamic",
-    )
-    # Every recipe writes a compressed-tensors checkpoint; vLLM rejects a
-    # --quantization value that does not match the checkpoint config.
-    assert "--quantization" not in out
-    assert "--random-input-len 1024" in out
-    assert "--random-output-len 256" in out
-    assert "--random-range-ratio 0" in out
-    assert "--tokenizer Qwen/Qwen3-8B" in out
-    assert "--max-concurrency 10" in out
-    assert "--seed 42" in out
-    assert "Round-to-nearest W8A16" in out
-    assert "GPU benchmark numbers are environment-specific" in out
-
-
-def test_readme_mentions_benchmark_plan_workflow() -> None:
-    readme = pathlib.Path(__file__).resolve().parents[1] / "README.md"
-    text = readme.read_text(encoding="utf-8")
-    assert "benchmark-plan" in text
-    assert "serve-bench-plan" in text
-
-
-def test_model_preset_supplies_params_and_architecture() -> None:
-    out = run_cli("estimate", "--model-preset", "qwen3-8b", "--scheme", "w4a16")
-    assert "Architecture:     Qwen3 8B" in out
-    assert "Layers/hidden/KV: 36 / 4096 / 0.250" in out
-
-
-def test_compare_size(tmp_path: pathlib.Path) -> None:
-    base = tmp_path / "base"
-    quant = tmp_path / "quant"
-    base.mkdir()
-    quant.mkdir()
-    (base / "weights.bin").write_bytes(b"0" * 100)
-    (quant / "weights.bin").write_bytes(b"0" * 25)
-    out = run_cli("compare-size", "--base-dir", str(base), "--compressed-dir", str(quant))
     assert "Reduction:  75.0%" in out
-
-
-def test_html_smoke() -> None:
-    guide = pathlib.Path(__file__).resolve().parents[1] / "index.html"
-    out = run_cli("smoke-html", "--path", str(guide))
-    assert "HTML guide OK" in out
-
-
-def test_quality_eval_rejects_invalid_runtime_numbers() -> None:
-    assert_cli_usage_error(
-        "quality-eval",
-        "--base-model",
-        "base",
-        "--compressed-model",
-        "compressed",
-        "--stride",
-        "0",
-        "--dry-run",
-    )
-
-
-def test_gpu_benchmark_rejects_invalid_repeat_runs() -> None:
-    assert_cli_usage_error("gpu-benchmark", "--repeat-runs", "0", "--dry-run")

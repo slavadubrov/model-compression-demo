@@ -1,21 +1,14 @@
-"""Benchmark command planning for quantized serving workflows."""
+"""Print the vLLM commands that compare the speed of the original and the compressed models."""
 
 from __future__ import annotations
 
 import json
-import pathlib
 import shlex
 from dataclasses import asdict, dataclass
+from pathlib import Path
 
 from .catalog import ALGORITHMS
-from .evals import DEFAULT_LM_EVAL_LIMIT, DEFAULT_LM_EVAL_TASK
-from .recipes import build_vllm_serve_command, default_output_dir
-
-BENCHMARK_WARNING = (
-    "This command plan generates reproducible benchmark commands only. GPU benchmark "
-    "numbers are environment-specific and must be measured on the target hardware, "
-    "driver, CUDA, vLLM, model, prompt mix, and concurrency settings."
-)
+from .recipes import VLLM, build_vllm_serve_command, default_output_dir
 
 
 @dataclass(frozen=True)
@@ -25,14 +18,11 @@ class BenchmarkPlanRow:
     model_path: str
     serve_command: str
     bench_command: str
-    quality_eval_command: str
-    hardware_notes: str
-    runtime_notes: str
+    quality_eval_command: str | None
 
 
 @dataclass(frozen=True)
 class BenchmarkPlan:
-    warning: str
     model: str
     dataset_name: str
     num_prompts: int
@@ -40,36 +30,18 @@ class BenchmarkPlan:
     output_len: int
     rows: tuple[BenchmarkPlanRow, ...]
 
-    def to_dict(self) -> dict[str, object]:
-        payload = asdict(self)
-        payload["rows"] = [asdict(row) for row in self.rows]
-        return payload
-
     def to_json(self) -> str:
-        return json.dumps(self.to_dict(), indent=2, sort_keys=True)
+        return json.dumps(asdict(self), indent=2, sort_keys=True)
 
 
 def parse_algorithm_list(value: str) -> tuple[str, ...]:
-    """Parse and validate a comma-separated algorithm list."""
-
-    algorithms = tuple(item.strip() for item in value.split(",") if item.strip())
-    if not algorithms:
-        raise ValueError("Pass at least one algorithm key.")
-    unknown = [algorithm for algorithm in algorithms if algorithm not in ALGORITHMS]
+    keys = tuple(item.strip() for item in value.split(",") if item.strip())
+    if not keys:
+        raise ValueError("Pass at least one recipe.")
+    unknown = [key for key in keys if key not in ALGORITHMS]
     if unknown:
-        joined = ", ".join(unknown)
-        raise ValueError(f"Unknown benchmark algorithm(s): {joined}")
-    return algorithms
-
-
-def benchmark_model_path(*, model: str, algorithm_key: str) -> str:
-    """Return the conventional benchmark model path for an algorithm."""
-
-    return default_output_dir(model=model, algorithm_key=algorithm_key)
-
-
-def _quote_command(parts: list[str]) -> str:
-    return " ".join(shlex.quote(part) for part in parts)
+        raise ValueError(f"Unknown recipe: {', '.join(unknown)}")
+    return keys
 
 
 def _bench_command(
@@ -84,73 +56,20 @@ def _bench_command(
     seed: int,
     port: int,
 ) -> str:
-    parts = [
-        "vllm",
-        "bench",
-        "serve",
-        "--model",
-        model_path,
-        "--tokenizer",
-        model,
-        "--dataset-name",
-        dataset_name,
-        "--num-prompts",
-        str(num_prompts),
-    ]
+    parts = [VLLM, "bench", "serve", "--model", model_path, "--tokenizer", model]
+    parts += ["--dataset-name", dataset_name, "--num-prompts", str(num_prompts)]
     if dataset_name == "random":
-        parts.extend(
-            [
-                "--random-input-len",
-                str(input_len),
-                "--random-output-len",
-                str(output_len),
-                "--random-range-ratio",
-                "0",
-            ]
-        )
-    parts.extend(["--max-concurrency", str(max_concurrency), "--seed", str(seed)])
+        parts += ["--random-input-len", str(input_len), "--random-output-len", str(output_len)]
+        parts += ["--random-range-ratio", "0"]
+    parts += ["--max-concurrency", str(max_concurrency), "--seed", str(seed)]
     if port != 8000:
-        parts.extend(["--port", str(port)])
-    return _quote_command(parts)
+        parts += ["--port", str(port)]
+    return shlex.join(parts)
 
 
 def _quality_eval_command(*, model: str, model_path: str) -> str:
-    parts = [
-        "uv",
-        "run",
-        "python",
-        "demo.py",
-        "quality-eval",
-        "--base-model",
-        model,
-        "--compressed-model",
-        model_path,
-        "--mode",
-        "all",
-        "--lm-eval-task",
-        DEFAULT_LM_EVAL_TASK,
-        "--lm-eval-limit",
-        str(DEFAULT_LM_EVAL_LIMIT),
-        "--dry-run",
-    ]
-    return _quote_command(parts)
-
-
-def _hardware_notes(algorithm_key: str) -> str:
-    if algorithm_key == "fp8-dynamic":
-        return "Use Ada, Hopper, Blackwell, or another stack with verified FP8 kernels."
-    return "Benchmark on the exact GPU family and vLLM version planned for deployment."
-
-
-def _runtime_notes(algorithm_key: str) -> str:
-    if algorithm_key == "gptq-w4a16":
-        return (
-            "vLLM reads the compressed-tensors format from the checkpoint; "
-            "check which kernel it selects before promotion."
-        )
-    if algorithm_key == "fp8-dynamic":
-        return "vLLM reads the FP8 compressed-tensors format from the checkpoint."
-    return "Validate runtime support before treating this as a production path."
+    parts = ["uv", "run", "python", "demo.py", "quality-eval"]
+    return shlex.join([*parts, "--base-model", model, "--compressed-model", model_path])
 
 
 def build_benchmark_plan(
@@ -166,26 +85,28 @@ def build_benchmark_plan(
     seed: int = 42,
     port: int = 8000,
 ) -> BenchmarkPlan:
-    """Build a dependency-light command plan for vLLM serving benchmarks."""
-
-    rows = []
-    for algorithm_key in algorithm_keys:
-        algorithm = ALGORITHMS[algorithm_key]
-        model_path = benchmark_model_path(model=model, algorithm_key=algorithm_key)
-        rows.append(
+    """Return one row for the original model and one for each recipe."""
+    variants = [("bf16", "Original, 16-bit weights", model)]
+    for key in algorithm_keys:
+        path = default_output_dir(model=model, algorithm_key=key)
+        variants.append((key, ALGORITHMS[key].name, path))
+    return BenchmarkPlan(
+        model=model,
+        dataset_name=dataset_name,
+        num_prompts=num_prompts,
+        input_len=input_len,
+        output_len=output_len,
+        rows=tuple(
             BenchmarkPlanRow(
-                algorithm_key=algorithm_key,
-                algorithm_name=algorithm.name,
-                model_path=model_path,
+                algorithm_key=key,
+                algorithm_name=name,
+                model_path=path,
                 serve_command=build_vllm_serve_command(
-                    algorithm_key=algorithm_key,
-                    model_path=model_path,
-                    max_model_len=max_model_len,
-                    port=port,
+                    model_path=path, max_model_len=max_model_len, port=port
                 ),
                 bench_command=_bench_command(
                     model=model,
-                    model_path=model_path,
+                    model_path=path,
                     dataset_name=dataset_name,
                     num_prompts=num_prompts,
                     input_len=input_len,
@@ -194,55 +115,34 @@ def build_benchmark_plan(
                     seed=seed,
                     port=port,
                 ),
-                quality_eval_command=_quality_eval_command(model=model, model_path=model_path),
-                hardware_notes=_hardware_notes(algorithm_key),
-                runtime_notes=_runtime_notes(algorithm_key),
+                quality_eval_command=None
+                if key == "bf16"
+                else _quality_eval_command(model=model, model_path=path),
             )
-        )
-
-    return BenchmarkPlan(
-        warning=BENCHMARK_WARNING,
-        model=model,
-        dataset_name=dataset_name,
-        num_prompts=num_prompts,
-        input_len=input_len,
-        output_len=output_len,
-        rows=tuple(rows),
+            for key, name, path in variants
+        ),
     )
 
 
 def write_benchmark_plan_json(plan: BenchmarkPlan, output_json: str) -> None:
-    """Write a benchmark plan JSON file."""
-
-    path = pathlib.Path(output_json)
+    path = Path(output_json)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(plan.to_json() + "\n", encoding="utf-8")
 
 
 def format_benchmark_plan(plan: BenchmarkPlan) -> str:
-    """Format a benchmark plan for terminal output."""
-
     lines = [
-        "Quantization benchmark command plan",
-        "-----------------------------------",
-        f"Model:        {plan.model}",
-        f"Dataset:      {plan.dataset_name}",
-        f"Prompts:      {plan.num_prompts}",
-        f"Input/output: {plan.input_len} / {plan.output_len}",
-        f"Warning:      {plan.warning}",
-        "",
+        f"Speed comparison for {plan.model}: {plan.num_prompts} {plan.dataset_name} requests, "
+        f"{plan.input_len} tokens in, {plan.output_len} tokens out",
+        "Run it on the GPU that will serve the model. Start one server at a time.",
     ]
     for row in plan.rows:
-        lines.extend(
-            [
-                f"[{row.algorithm_key}] {row.algorithm_name}",
-                f"Model path: {row.model_path}",
-                f"Serve:     {row.serve_command}",
-                f"Benchmark: {row.bench_command}",
-                f"Quality:   {row.quality_eval_command}",
-                f"Hardware:  {row.hardware_notes}",
-                f"Runtime:   {row.runtime_notes}",
-                "",
-            ]
-        )
-    return "\n".join(lines).rstrip() + "\n"
+        lines += [
+            "",
+            f"[{row.algorithm_key}] {row.algorithm_name}",
+            f"Serve:   {row.serve_command}",
+            f"Measure: {row.bench_command}",
+        ]
+        if row.quality_eval_command:
+            lines.append(f"Quality: {row.quality_eval_command}")
+    return "\n".join(lines) + "\n"

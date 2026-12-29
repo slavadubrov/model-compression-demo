@@ -5,99 +5,73 @@ build-backend = "hatchling.build"
 [project]
 name = "model-compression-demo"
 version = "0.1.0"
-description = "Demo and guide for industry LLM model compression workflows."
+description = "Estimates whether a quantized LLM fits your GPU, compresses it with LLM Compressor, and compares it with the original."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = []
 
 [project.scripts]
-compression-demo = "compression_demo.cli:main"
 model-compression-demo = "compression_demo.cli:main"
 
+# The planner needs no packages. vLLM is not listed here: it needs other versions
+# of the same packages, so `make install-serving` puts it into its own environment.
 [dependency-groups]
-dev = ["pyrefly", "skylos",
+dev = [
+    "pyrefly",
     "pytest>=8.0.0",
     "ruff>=0.12.0",
+    "skylos",
 ]
 quality = [
-    "pillow",
     "accelerate",
     "compressed-tensors==0.21.0",
     "datasets>=5.0.1",
-    "lm_eval",
-    "numpy>=2",
-    "pyarrow>=24",
+    "lm-eval[hf]>=0.4.13",
     "torch",
     "transformers==5.27.1",
 ]
 compression = [
-    "pillow",
-    "accelerate",
+    { include-group = "quality" },
     "bitsandbytes",
-    "compressed-tensors==0.21.0",
-    "datasets>=5.0.1",
-    "fsspec>=2026.6.0",
     "llmcompressor==0.16.0",
-    "lm_eval",
-    "numpy>=2",
-    "peft",
-    "pyarrow>=24",
-    "torch",
-    "transformers==5.27.1",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["compression_demo"]
 
-[tool.ruff]
-line-length = 100
-target-version = "py311"
-
-[tool.ruff.format]
-quote-style = "double"
-indent-style = "space"
-line-ending = "auto"
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
+[tool.uv]
+exclude-newer = "7 days"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
-[tool.model-compression-demo.runtime-stacks]
-quality = [
-    "pillow",
-    "accelerate",
-    "compressed-tensors==0.21.0",
-    "datasets>=5.0.1",
-    "lm_eval",
-    "numpy>=2",
-    "pyarrow>=24",
-    "torch",
-    "transformers==5.27.1",
-]
-compression = [
-    "pillow",
-    "accelerate",
-    "bitsandbytes",
-    "compressed-tensors==0.21.0",
-    "datasets>=5.0.1",
-    "fsspec>=2026.6.0",
-    "llmcompressor==0.16.0",
-    "lm_eval",
-    "numpy>=2",
-    "peft",
-    "pyarrow>=24",
-    "torch",
-    "transformers==5.27.1",
-]
-serving = [
-    "vllm==0.23.0",
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pyrefly]
+preset = "basic"
+python-version = "3.12"
+# The large packages are optional. `make types` works without them.
+ignore-missing-imports = [
+    "compressed_tensors.*",
+    "datasets.*",
+    "llmcompressor.*",
+    "torch.*",
+    "transformers.*",
 ]
 
-[tool.uv]
-exclude-newer = "7 days"
+[tool.skylos]
+exclude = [".env", ".env.*", ".skylos", "reports", "outputs"]
+# Pyrefly checks the types here, and there is no pre-commit file.
+ignore = ["SKY-R101", "SKY-R104"]
 
-[tool.uv.sources]
-# Upstream fix for GHSA-rr9w-vmjp-9cg9 until a patched wheel is available.
-pillow = { git = "https://github.com/python-pillow/Pillow.git", rev = "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08" }
+[tool.skylos.gate]
+# Two accepted, both without a fixed release. GHSA-rr9w-vmjp-9cg9: Pillow's ImageMath, which this
+# project does not call. GHSA-g4r7-86gm-pgqc: sqlitedict, which lm_eval opens only for --use_cache.
+max_dependency_vulnerabilities = 2
+max_high = 0
+max_quality = 100000 # complexity and style findings are advice

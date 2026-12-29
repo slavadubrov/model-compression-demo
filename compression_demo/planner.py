@@ -1,4 +1,4 @@
-"""Memory and algorithm planning helpers."""
+"""Estimate the memory of a model on a GPU and choose a recipe."""
 
 from __future__ import annotations
 
@@ -6,8 +6,14 @@ import math
 from dataclasses import dataclass
 
 from .catalog import ALGORITHMS, ARCH_TO_COMPUTE_CAPABILITY, GPU_INSTANCES, SCHEMES, GPUInstance
+from .model_specs import ASSUMED_QUANTIZED_SHARE, ModelArchitecture
 
 BYTES_PER_GIB = 1024**3
+GOALS = ("fit-memory", "throughput", "latency", "quality")
+
+# Allowances for what cannot be calculated from the config.
+ENGINE_SHARE, ENGINE_MIN_GIB = 0.15, 2.0  # of the weights: activations and the engine itself
+BUFFER_SHARE, BUFFER_MIN_GIB = 0.10, 1.0  # of everything: room for peaks
 
 
 @dataclass(frozen=True)
@@ -25,7 +31,6 @@ class MemoryEstimate:
 class CompressionMemoryEstimate:
     cpu_gib: float
     gpu_gib: float
-    notes: str
 
 
 @dataclass(frozen=True)
@@ -37,36 +42,32 @@ class InstanceRecommendation:
 
 
 @dataclass(frozen=True)
-class LocalRuntimeRecommendation:
-    name: str
-    memory_target_gib: float
-    reason: str
-
-
-@dataclass(frozen=True)
 class CompressionPlan:
     algorithm_key: str
     scheme_key: str
     serving_memory: MemoryEstimate
     compression_memory: CompressionMemoryEstimate
     recommendations: tuple[InstanceRecommendation, ...]
-    local_recommendations: tuple[LocalRuntimeRecommendation, ...]
-    serving_target_label: str
-    notes: tuple[str, ...]
 
 
-def _validate_positive(name: str, value: float) -> None:
-    if value <= 0:
-        raise ValueError(f"{name} must be positive")
+def _require_positive(**values: float) -> None:
+    for name, value in values.items():
+        if value <= 0:
+            raise ValueError(f"{name} must be positive")
 
 
-def estimate_weight_gib(params_b: float, scheme_key: str) -> float:
-    """Estimate checkpoint weight memory in GiB for a quantization scheme."""
+def average_weight_bits(scheme_key: str, quantized_share: float = ASSUMED_QUANTIZED_SHARE) -> float:
+    """Bits per parameter of the whole model. The layers that are not compressed keep 16 bits."""
+    return SCHEMES[scheme_key].weight_bits * quantized_share + 16 * (1 - quantized_share)
 
-    _validate_positive("params_b", params_b)
-    scheme = SCHEMES[scheme_key]
-    bytes_per_param = scheme.effective_weight_bits / 8.0
-    return params_b * 1_000_000_000 * bytes_per_param / BYTES_PER_GIB
+
+def estimate_weight_gib(
+    params_b: float, scheme_key: str, quantized_share: float = ASSUMED_QUANTIZED_SHARE
+) -> float:
+    """Size of the weights. The scale factors of the compressed layers are not counted."""
+    _require_positive(params_b=params_b)
+    bits = average_weight_bits(scheme_key, quantized_share)
+    return params_b * 1e9 * bits / 8 / BYTES_PER_GIB
 
 
 def estimate_kv_cache_gib(
@@ -78,41 +79,8 @@ def estimate_kv_cache_gib(
     kv_cache_bits: float = 16,
     kv_head_ratio: float = 1.0,
 ) -> float:
-    """Estimate KV cache memory in GiB.
-
-    The formula uses 2 tensors per token, one key and one value. `kv_head_ratio`
-    lets grouped-query attention users reduce the effective hidden dimension.
-    Keep the default at 1.0 when architecture details are unknown.
-    """
-
-    _validate_positive("layers", layers)
-    _validate_positive("hidden_size", hidden_size)
-    _validate_positive("context_tokens", context_tokens)
-    _validate_positive("concurrency", concurrency)
-    _validate_positive("kv_cache_bits", kv_cache_bits)
-    _validate_positive("kv_head_ratio", kv_head_ratio)
-    effective_hidden = hidden_size * kv_head_ratio
-    bytes_total = (
-        2 * layers * effective_hidden * context_tokens * concurrency * (kv_cache_bits / 8.0)
-    )
-    return bytes_total / BYTES_PER_GIB
-
-
-def estimate_serving_memory(
-    *,
-    params_b: float,
-    scheme_key: str,
-    layers: int,
-    hidden_size: int,
-    context_tokens: int,
-    concurrency: int,
-    kv_cache_bits: float = 16,
-    kv_head_ratio: float = 1.0,
-) -> MemoryEstimate:
-    """Estimate total GPU memory needed for serving."""
-
-    weight_gib = estimate_weight_gib(params_b, scheme_key)
-    kv_cache_gib = estimate_kv_cache_gib(
+    """Size of the KV cache: one key and one value for each token, layer and request."""
+    _require_positive(
         layers=layers,
         hidden_size=hidden_size,
         context_tokens=context_tokens,
@@ -120,212 +88,151 @@ def estimate_serving_memory(
         kv_cache_bits=kv_cache_bits,
         kv_head_ratio=kv_head_ratio,
     )
-    runtime_overhead_gib = max(2.0, weight_gib * 0.15)
-    subtotal = weight_gib + kv_cache_gib + runtime_overhead_gib
-    safety_buffer_gib = max(1.0, subtotal * 0.10)
-    total_gib = subtotal + safety_buffer_gib
-    return MemoryEstimate(
-        params_b=params_b,
-        scheme_key=scheme_key,
-        weight_gib=weight_gib,
-        kv_cache_gib=kv_cache_gib,
-        runtime_overhead_gib=runtime_overhead_gib,
-        safety_buffer_gib=safety_buffer_gib,
-        total_gib=total_gib,
+    numbers = 2 * layers * hidden_size * kv_head_ratio * context_tokens * concurrency
+    return numbers * kv_cache_bits / 8 / BYTES_PER_GIB
+
+
+def estimate_serving_memory(
+    model: ModelArchitecture,
+    scheme_key: str,
+    *,
+    context_tokens: int,
+    concurrency: int,
+    kv_cache_bits: float = 16,
+) -> MemoryEstimate:
+    """Weights and KV cache, plus an allowance for the engine and a safety buffer."""
+    if model.params_b is None:
+        raise ValueError(f"{model.name} has no parameter count")
+    weights = estimate_weight_gib(model.params_b, scheme_key, model.quantized_share)
+    kv_cache = estimate_kv_cache_gib(
+        layers=model.layers,
+        hidden_size=model.hidden_size,
+        context_tokens=context_tokens,
+        concurrency=concurrency,
+        kv_cache_bits=kv_cache_bits,
+        kv_head_ratio=model.kv_head_ratio,
     )
+    overhead = max(ENGINE_MIN_GIB, weights * ENGINE_SHARE)
+    subtotal = weights + kv_cache + overhead
+    buffer = max(BUFFER_MIN_GIB, subtotal * BUFFER_SHARE)
+    return MemoryEstimate(
+        params_b=model.params_b,
+        scheme_key=scheme_key,
+        weight_gib=weights,
+        kv_cache_gib=kv_cache,
+        runtime_overhead_gib=overhead,
+        safety_buffer_gib=buffer,
+        total_gib=subtotal + buffer,
+    )
+
+
+def requests_that_fit(
+    model: ModelArchitecture,
+    scheme_key: str,
+    *,
+    gpu_gib: float,
+    context_tokens: int,
+    kv_cache_bits: float = 16,
+) -> int:
+    """Count the requests that one GPU can hold at the same time."""
+    _require_positive(gpu_gib=gpu_gib)
+    one = estimate_serving_memory(
+        model,
+        scheme_key,
+        context_tokens=context_tokens,
+        concurrency=1,
+        kv_cache_bits=kv_cache_bits,
+    )
+    without_buffer = min(gpu_gib / (1 + BUFFER_SHARE), gpu_gib - BUFFER_MIN_GIB)
+    for_cache = without_buffer - one.weight_gib - one.runtime_overhead_gib
+    return max(0, int(for_cache / one.kv_cache_gib))
 
 
 def estimate_compression_memory(
-    *,
-    params_b: float,
-    algorithm_key: str,
-    layers: int,
-    hidden_size: int | None = None,
+    model: ModelArchitecture, algorithm_key: str
 ) -> CompressionMemoryEstimate:
-    """Estimate CPU and GPU memory for an offline compression job."""
-
-    _validate_positive("params_b", params_b)
-    _validate_positive("layers", layers)
-    algorithm = ALGORITHMS[algorithm_key]
-    fp16_model_gib = params_b * 1_000_000_000 * 2 / BYTES_PER_GIB
-
-    cpu_gib = fp16_model_gib * 1.20
-
-    layer_weight_gib = fp16_model_gib / layers
-    hessian_multiplier = 2.0 if "gptq" in algorithm.key or "sparse" in algorithm.family else 1.15
-    gpu_gib = max(2.0, layer_weight_gib * hessian_multiplier + 1.5)
-    if hidden_size and "gptq" in algorithm.key:
-        # GPTQ's auxiliary matrices scale with the largest onloaded linear layer.
-        matrix_gib = (hidden_size * hidden_size * 2) / BYTES_PER_GIB
+    """Memory of the compression job: the GPU holds one layer at a time, the CPU the whole model."""
+    if model.params_b is None:
+        raise ValueError(f"{model.name} has no parameter count")
+    source_gib = estimate_weight_gib(model.params_b, "bf16")
+    uses_gptq = ALGORITHMS[algorithm_key].scheme_key == "w4a16"
+    # GPTQ also keeps the Hessian of the layer on the GPU.
+    layer_gib = source_gib / model.layers * (2.0 if uses_gptq else 1.15)
+    gpu_gib = max(2.0, layer_gib + 1.5)
+    if uses_gptq:
+        matrix_gib = model.hidden_size**2 * 2 / BYTES_PER_GIB
         gpu_gib = max(gpu_gib, matrix_gib * 2 + 1.5)
-
-    notes = (
-        "Text decoder compression usually onloads one layer at a time. "
-        "CPU or disk still needs room for the source model; GPTQ-like methods "
-        "add hessian memory on GPU."
-    )
-    return CompressionMemoryEstimate(cpu_gib=cpu_gib, gpu_gib=gpu_gib, notes=notes)
-
-
-def recommend_local_runtimes(*, required_gib: float) -> tuple[LocalRuntimeRecommendation, ...]:
-    """Return local CPU and Apple runtime memory targets for GGUF-style deployment."""
-
-    _validate_positive("required_gib", required_gib)
-    cpu_target = max(8.0, required_gib * 1.20)
-    apple_target = max(16.0, required_gib * 1.25)
-    return (
-        LocalRuntimeRecommendation(
-            name="llama.cpp / Ollama on CPU",
-            memory_target_gib=cpu_target,
-            reason=(
-                f"Plan for about {cpu_target:.1f} GiB system RAM for Q4 GGUF weights, "
-                "KV cache, runtime overhead, and OS headroom."
-            ),
-        ),
-        LocalRuntimeRecommendation(
-            name="MLX-LM / Ollama on Apple Silicon",
-            memory_target_gib=apple_target,
-            reason=(
-                f"Plan for about {apple_target:.1f} GiB unified memory; leave extra headroom "
-                "for long context and other desktop workloads."
-            ),
-        ),
-    )
+    return CompressionMemoryEstimate(cpu_gib=source_gib * 1.2, gpu_gib=gpu_gib)
 
 
 def recommend_instances(
-    *,
-    required_gib: float,
-    min_compute_capability: float,
-    max_results: int = 4,
+    *, required_gib: float, min_compute_capability: float, max_results: int = 4
 ) -> tuple[InstanceRecommendation, ...]:
-    """Return the smallest matching GPUs with enough memory and hardware support."""
-
-    _validate_positive("required_gib", required_gib)
-    candidates = [
-        gpu
-        for gpu in GPU_INSTANCES
-        if gpu.memory_gib > 0 and gpu.compute_capability >= min_compute_capability
-    ]
-    candidates.sort(key=lambda gpu: (gpu.memory_gib, gpu.compute_capability, gpu.name))
-
-    recommendations: list[InstanceRecommendation] = []
-    for gpu in candidates:
-        fits = gpu.memory_gib >= required_gib
-        if fits:
-            recommendations.append(
-                InstanceRecommendation(
-                    instance=gpu,
-                    fits=True,
-                    headroom_gib=gpu.memory_gib - required_gib,
-                    reason=f"Fits with {gpu.memory_gib - required_gib:.1f} GiB headroom.",
-                )
-            )
-        if len(recommendations) >= max_results:
-            break
-
-    if recommendations:
-        return tuple(recommendations)
-
-    largest = max(candidates, key=lambda gpu: gpu.memory_gib) if candidates else None
-    if largest is None:
+    """Return the smallest GPUs that have enough memory and support the number format."""
+    _require_positive(required_gib=required_gib)
+    candidates = sorted(
+        (gpu for gpu in GPU_INSTANCES if gpu.compute_capability >= min_compute_capability),
+        key=lambda gpu: (gpu.memory_gib, gpu.compute_capability, gpu.name),
+    )
+    if not candidates:
         return ()
-    shards = math.ceil(required_gib / largest.memory_gib)
+    fitting = [gpu for gpu in candidates if gpu.memory_gib >= required_gib][:max_results]
+    if fitting:
+        return tuple(
+            InstanceRecommendation(
+                instance=gpu,
+                fits=True,
+                headroom_gib=gpu.memory_gib - required_gib,
+                reason=f"fits, {gpu.memory_gib - required_gib:.1f} GiB free",
+            )
+            for gpu in fitting
+        )
+    largest = candidates[-1]
+    cards = math.ceil(required_gib / largest.memory_gib)
     return (
         InstanceRecommendation(
             instance=largest,
             fits=False,
             headroom_gib=largest.memory_gib - required_gib,
-            reason=(
-                f"No single listed GPU fits. Approximate tensor-parallel serving needs {shards} "
-                f"x {largest.name}; offline llm-compressor compression does not "
-                "currently shard this way."
-            ),
+            reason=f"no single GPU of the list fits, split the model over {cards} cards",
         ),
     )
 
 
-def select_algorithm(
-    *,
-    goal: str,
-    hardware: str,
-    deployment: str = "vllm",
-) -> str:
-    """Choose a pragmatic default algorithm for the requested goal and hardware."""
-
-    hw = hardware.lower()
-    goal = goal.lower()
-    cc = ARCH_TO_COMPUTE_CAPABILITY.get(hw)
-    if cc is None:
-        expected = ", ".join(sorted(ARCH_TO_COMPUTE_CAPABILITY))
-        raise ValueError(f"Unknown hardware '{hardware}'. Expected one of: {expected}")
-
-    if hw in {"cpu", "apple"}:
-        return "rtn-w8a16"
-    if cc >= 8.9 and ("throughput" in goal or "latency" in goal):
-        return "fp8-dynamic"
-    if "memory" in goal or "lowest" in goal or "fit" in goal:
+def select_algorithm(*, goal: str, hardware: str) -> str:
+    """Choose the recipe for one of the GOALS and a GPU generation."""
+    fp8 = SCHEMES["fp8-dynamic"]
+    if goal == "fit-memory":
         return "gptq-w4a16"
-    if "fine" in goal or "qlora" in goal:
-        return "rtn-w8a16"
-    if "quality" in goal:
+    if ARCH_TO_COMPUTE_CAPABILITY[hardware] >= fp8.min_compute_capability:
         return "fp8-dynamic"
-    return "gptq-w4a16"
+    return "rtn-w8a16" if goal == "quality" else "gptq-w4a16"
 
 
 def build_plan(
-    *,
-    params_b: float,
+    model: ModelArchitecture,
     algorithm_key: str,
-    layers: int,
-    hidden_size: int,
+    *,
     context_tokens: int,
     concurrency: int,
     kv_cache_bits: float = 16,
-    kv_head_ratio: float = 1.0,
 ) -> CompressionPlan:
-    """Build a complete compression and serving plan."""
-
-    algorithm = ALGORITHMS[algorithm_key]
-    scheme = SCHEMES[algorithm.scheme_key]
+    """Estimate the serving and the compression memory, and choose GPUs."""
+    scheme = SCHEMES[ALGORITHMS[algorithm_key].scheme_key]
     serving = estimate_serving_memory(
-        params_b=params_b,
-        scheme_key=algorithm.scheme_key,
-        layers=layers,
-        hidden_size=hidden_size,
+        model,
+        scheme.key,
         context_tokens=context_tokens,
         concurrency=concurrency,
         kv_cache_bits=kv_cache_bits,
-        kv_head_ratio=kv_head_ratio,
-    )
-    compression = estimate_compression_memory(
-        params_b=params_b,
-        algorithm_key=algorithm_key,
-        layers=layers,
-        hidden_size=hidden_size,
-    )
-    recommendations = recommend_instances(
-        required_gib=serving.total_gib,
-        min_compute_capability=scheme.min_compute_capability,
-    )
-    local_recommendations = ()
-    serving_target_label = "GPU memory target"
-    runtime_note = "Use a real serving load test on the target CUDA runtime before rollout."
-
-    notes = (
-        "Validate quality with task metrics and perplexity before production rollout.",
-        "Treat KV cache as a first-class memory term for long context or concurrent serving.",
-        "Use the compression estimate for the offline quantization job and the serving "
-        "estimate for the deployed endpoint.",
-        runtime_note,
     )
     return CompressionPlan(
         algorithm_key=algorithm_key,
-        scheme_key=algorithm.scheme_key,
+        scheme_key=scheme.key,
         serving_memory=serving,
-        compression_memory=compression,
-        recommendations=recommendations,
-        local_recommendations=local_recommendations,
-        serving_target_label=serving_target_label,
-        notes=notes,
+        compression_memory=estimate_compression_memory(model, algorithm_key),
+        recommendations=recommend_instances(
+            required_gib=serving.total_gib,
+            min_compute_capability=scheme.min_compute_capability,
+        ),
     )
