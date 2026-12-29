@@ -7,6 +7,7 @@ name = "model-compression-demo"
 version = "0.1.0"
 description = "Estimates whether a quantized LLM fits your GPU, compresses it with LLM Compressor, and compares it with the original."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = []
 

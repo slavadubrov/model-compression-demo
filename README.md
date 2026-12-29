@@ -149,3 +149,5 @@ uv run python demo.py plan --hf-config ./config.json --params-b 13 --hardware ho
 | `compression_demo/recipes.py` | the three recipes and the vLLM command |
 | `compression_demo/evals.py` | the four checks and the verdict |
 | `compression_demo/gpu_benchmarks.py` | speed and memory on your GPU |
+
+License: [MIT](LICENSE).
